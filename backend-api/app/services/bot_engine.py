@@ -1,5 +1,7 @@
+import hmac
 import json
 import re
+import secrets
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -18,7 +20,10 @@ from app.services.whatsapp_adapter import wa_provider
 from app.services.ws_manager import ws_manager
 
 BOT_STATE_TTL_SECONDS = 20 * 60  # 20 minutos
-LID_PHONE_TTL_SECONDS = 180 * 24 * 60 * 60  # 180 dias
+OTP_TTL_SECONDS = 5 * 60  # 5 minutos
+OTP_MAX_ATTEMPTS = 3
+OTP_RATE_LIMIT_MAX = 3
+OTP_RATE_LIMIT_WINDOW = 15 * 60  # 15 minutos
 
 
 def _state_key(tenant_slug: str, state_id: str) -> str:
@@ -195,7 +200,7 @@ async def handle_incoming_message(
     reply_target = reply_jid or (raw_from if raw_from.endswith("@lid") else phone)
     state_id = reply_target
 
-    # Resolver @lid -> telefono real si el usuario ya vinculo su numero antes
+    # Resolver @lid -> telefono real de forma permanente (Redis + respaldo en MariaDB)
     lid_jid = raw_from if raw_from.endswith("@lid") else None
     is_unresolved_lid = False
     if lid_jid:
@@ -203,7 +208,19 @@ async def handle_incoming_message(
         if linked_phone:
             phone = normalize_phone_co(linked_phone)
         else:
-            is_unresolved_lid = True
+            db_lid_cust = (
+                await db.execute(
+                    select(Customer).where(
+                        Customer.tenant_id == tenant.id,
+                        Customer.wa_lid == lid_jid,
+                    )
+                )
+            ).scalar_one_or_none()
+            if db_lid_cust:
+                phone = normalize_phone_co(db_lid_cust.phone)
+                await redis_client.set(_lid_phone_key(tenant.slug, lid_jid), phone)
+            else:
+                is_unresolved_lid = True
 
     msg = (text or "").strip()
     lower = msg.lower()
@@ -265,7 +282,7 @@ async def handle_incoming_message(
     state = await _get_state(tenant.slug, state_id)
     step = state.get("step", "menu")
 
-    # --- VINCULACION UNICA DE TELEFONO PARA CHATS @lid ---
+    # --- VINCULACION SEGURA Y PERMANENTE DE TELEFONO PARA CHATS @lid (CON OTP) ---
     if step == "link_phone":
         digits = re.sub(r"\D", "", msg)
         if len(digits) < 7 or len(digits) > 15:
@@ -276,20 +293,115 @@ async def handle_incoming_message(
             )
             return
 
-        linked_norm = normalize_phone_co(digits)
-        if lid_jid:
-            await redis_client.set(
-                _lid_phone_key(tenant.slug, lid_jid),
-                linked_norm,
-                ex=LID_PHONE_TTL_SECONDS,
+        # Rate-limit por @lid para evitar spam de codigos a terceros
+        rate_key = f"wa:otp:rate:{tenant.slug}:{state_id}"
+        req_count = await redis_client.incr(rate_key)
+        if req_count == 1:
+            await redis_client.expire(rate_key, OTP_RATE_LIMIT_WINDOW)
+        if req_count > OTP_RATE_LIMIT_MAX:
+            await _clear_state(tenant.slug, state_id)
+            await wa_provider.send_message(
+                tenant.slug,
+                reply_target,
+                "⚠️ Has alcanzado el limite de intentos de verificacion. Intenta de nuevo en 15 minutos.",
             )
+            return
 
-        await _clear_state(tenant.slug, state_id)
+        linked_norm = normalize_phone_co(digits)
         cust = (
             await db.execute(
                 select(Customer).where(Customer.tenant_id == tenant.id, Customer.phone == linked_norm)
             )
         ).scalar_one_or_none()
+
+        otp_code = f"{secrets.randbelow(1_000_000):06d}"
+        if cust:
+            try:
+                await wa_provider.send_message(
+                    tenant.slug,
+                    linked_norm,
+                    f"🔐 Tu codigo de verificacion para *{tenant.name}* es: *{otp_code}*\n"
+                    "Expira en 5 minutos. Si no solicitaste esto, ignora este mensaje.",
+                    simulate_typing=False,
+                )
+            except Exception:
+                pass
+
+        await redis_client.set(
+            _state_key(tenant.slug, state_id),
+            json.dumps(
+                {
+                    "step": "verify_otp",
+                    "pending_phone": linked_norm,
+                    "otp_code": otp_code if cust else None,
+                    "attempts": 0,
+                    "next_action": state.get("next_action"),
+                }
+            ),
+            ex=OTP_TTL_SECONDS,
+        )
+        await wa_provider.send_message(
+            tenant.slug,
+            reply_target,
+            "🔐 Si ese numero esta registrado en nuestra barberia, acabamos de enviarte un *codigo de 6 digitos* por WhatsApp.\n"
+            "Responde con ese codigo aqui para confirmar tu identidad (o escribe *0* para cancelar).",
+        )
+        return
+
+    if step == "verify_otp":
+        expected = state.get("otp_code")
+        pending_phone = state.get("pending_phone")
+        attempts = int(state.get("attempts", 0))
+        code_input = re.sub(r"\D", "", msg)
+
+        if not expected or not pending_phone or not hmac.compare_digest(code_input, str(expected)):
+            attempts += 1
+            if attempts >= OTP_MAX_ATTEMPTS:
+                await _clear_state(tenant.slug, state_id)
+                await wa_provider.send_message(
+                    tenant.slug,
+                    reply_target,
+                    "❌ Codigo incorrecto o expirado. Por seguridad se cancelo la verificacion. Escribe *menu* para intentar de nuevo.",
+                )
+                return
+
+            state["attempts"] = attempts
+            await redis_client.set(
+                _state_key(tenant.slug, state_id),
+                json.dumps(state),
+                ex=OTP_TTL_SECONDS,
+            )
+            await wa_provider.send_message(
+                tenant.slug,
+                reply_target,
+                f"⚠️ Codigo incorrecto. Te quedan *{OTP_MAX_ATTEMPTS - attempts}* intento(s) (o escribe *0* para cancelar).",
+            )
+            return
+
+        await _clear_state(tenant.slug, state_id)
+        cust = (
+            await db.execute(
+                select(Customer).where(Customer.tenant_id == tenant.id, Customer.phone == pending_phone)
+            )
+        ).scalar_one_or_none()
+
+        # Guardar vinculacion de forma permanente en MariaDB y Redis (sin vencimiento)
+        if lid_jid:
+            if cust:
+                prev_holders = (
+                    await db.execute(
+                        select(Customer).where(
+                            Customer.tenant_id == tenant.id,
+                            Customer.wa_lid == lid_jid,
+                            Customer.id != cust.id,
+                        )
+                    )
+                ).scalars().all()
+                for holder in prev_holders:
+                    holder.wa_lid = None
+                cust.wa_lid = lid_jid
+                await db.commit()
+            await redis_client.set(_lid_phone_key(tenant.slug, lid_jid), pending_phone)
 
         next_action = state.get("next_action")
         if next_action == "5":

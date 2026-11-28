@@ -140,6 +140,7 @@ class Customer(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "phone", name="uq_customers_tenant_phone"),
         Index("ix_customers_tenant_last_visit", "tenant_id", "last_visit_at"),
+        Index("ix_customers_tenant_wa_lid", "tenant_id", "wa_lid"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -147,6 +148,7 @@ class Customer(Base):
         ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    wa_lid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     favorite_barber_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
