@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta
+import math
 
 from fastapi import (
     APIRouter,
@@ -89,6 +90,103 @@ async def list_public_shops(
     }
 
 
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    d_lat = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_lat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lon / 2) ** 2
+    )
+    return round(2 * r * math.asin(math.sqrt(a)), 2)
+
+
+@router.get("/api/public/nearby")
+async def get_nearby_shops(
+    lat: float | None = Query(default=None),
+    lng: float | None = Query(default=None),
+    exclude_slug: str | None = Query(default=None),
+    target_date: date | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Devuelve otras barberias cercanas con su disponibilidad real para agendar."""
+    day = target_date or date.today()
+    today_start = datetime.combine(date.today(), datetime.min.time())
+
+    res = await db.execute(select(Tenant).order_by(Tenant.name.asc()))
+    tenants = [
+        t
+        for t in res.scalars().all()
+        if is_tenant_operational(t) and t.slug != (exclude_slug or "")
+    ]
+
+    results = []
+    for t in tenants:
+        barbers = (
+            await db.execute(
+                select(User).where(
+                    User.tenant_id == t.id,
+                    User.role.in_(["owner", "barber"]),
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalars().all()
+
+        all_slots: set[str] = set()
+        for b in barbers:
+            b_slots = await get_available_slots(db, t, b.id, day, 30)
+            all_slots.update(b_slots)
+
+        sorted_slots = sorted(all_slots)
+        next_slot = sorted_slots[0] if sorted_slots else None
+        free_barbers = sum(1 for b in barbers if not b.is_busy)
+
+        queue_count = (
+            await db.execute(
+                select(func.count(Appointment.id)).where(
+                    Appointment.tenant_id == t.id,
+                    Appointment.status == "in_queue",
+                    Appointment.created_at >= today_start,
+                )
+            )
+        ).scalar() or 0
+
+        distance_km = None
+        if lat is not None and lng is not None and t.latitude is not None and t.longitude is not None:
+            distance_km = _haversine_km(lat, lng, t.latitude, t.longitude)
+
+        results.append(
+            {
+                "slug": t.slug,
+                "name": t.name,
+                "address": t.address,
+                "logo_url": t.logo_url,
+                "accent_color": t.accent_color,
+                "google_maps_url": t.google_maps_url,
+                "latitude": t.latitude,
+                "longitude": t.longitude,
+                "distance_km": distance_km,
+                "has_availability": bool(next_slot),
+                "next_slot": next_slot,
+                "available_slots_count": len(sorted_slots),
+                "free_barbers_count": free_barbers,
+                "total_barbers_count": len(barbers),
+                "waiting_count": int(queue_count),
+            }
+        )
+
+    # Prioriza barberias con turno disponible, luego las mas cercanas por GPS
+    results.sort(
+        key=lambda item: (
+            0 if item["has_availability"] else 1,
+            item["distance_km"] if item["distance_km"] is not None else 999999.0,
+            item["next_slot"] or "99:99",
+        )
+    )
+
+    return {"date": day.isoformat(), "shops": results}
+
+
 @router.get("/api/public/{slug}")
 async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
     tenant = await _get_active_tenant_or_404(db, slug)
@@ -135,6 +233,8 @@ async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
             "logo_url": tenant.logo_url,
             "accent_color": tenant.accent_color,
             "address": tenant.address,
+            "latitude": tenant.latitude,
+            "longitude": tenant.longitude,
             "whatsapp_phone": tenant.whatsapp_phone,
             "wa_connected_phone": tenant.wa_connected_phone,
             "wa_status": tenant.wa_status,

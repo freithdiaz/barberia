@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  ArrowRight,
   Award,
   Calendar,
   CheckCircle2,
   Clock,
+  Compass,
   Download,
   Flame,
   Loader2,
   MapPin,
   MessageCircle,
-  Phone,
   Scissors,
   Sparkles,
+  Store,
   Trash2,
-  UserCheck,
   Users,
   X,
 } from "lucide-react";
@@ -23,8 +24,47 @@ import { formatCop, todayIsoDate } from "../lib/format";
 import { getBarberAvatar, getServiceImage } from "../lib/media";
 import CinematicBackdrop from "../components/CinematicBackdrop";
 
+const GLOBAL_PROFILE_KEY = "barberia_client_profile";
+
+function loadGlobalClientProfile(slug) {
+  try {
+    const raw = localStorage.getItem(GLOBAL_PROFILE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        name: parsed?.name || "",
+        phone: parsed?.phone || "",
+      };
+    }
+  } catch {
+    // ignore
+  }
+  const legacyPhone = localStorage.getItem(`barberia_client_phone_${slug}`) || "";
+  return { name: "", phone: legacyPhone };
+}
+
+function saveGlobalClientProfile(name, phone) {
+  const cleanPhone = (phone || "").replace(/\D/g, "");
+  const cleanName = (name || "").trim();
+  if (!cleanPhone && !cleanName) return;
+  try {
+    const prev = JSON.parse(localStorage.getItem(GLOBAL_PROFILE_KEY) || "{}");
+    localStorage.setItem(
+      GLOBAL_PROFILE_KEY,
+      JSON.stringify({
+        name: cleanName || prev.name || "",
+        phone: cleanPhone || prev.phone || "",
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export default function PublicShop() {
   const { slug } = useParams();
+  const navigate = useNavigate();
+
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -32,16 +72,15 @@ export default function PublicShop() {
 
   const [tab, setTab] = useState("book"); // book | promos | loyalty
 
-  // Banner Instalar PWA
-  const [installPrompt, setInstallPrompt] = useState(null);
+  // Banner Instalar PWA (usa captura global de main.jsx para no perder el evento en movil)
+  const [installPrompt, setInstallPrompt] = useState(() => window.__deferredPwaPrompt || null);
   const [installDismissed, setInstallDismissed] = useState(false);
 
-  // Reconocimiento de cliente por telefono (para agendar por App o WhatsApp)
-  const storageKey = `barberia_client_phone_${slug}`;
-  const [customerPhone, setCustomerPhone] = useState(() => localStorage.getItem(storageKey) || "");
-  const [customerName, setCustomerName] = useState("");
+  // Perfil global del cliente (compartido entre barberias sin mostrar caja superior)
+  const initialProfile = loadGlobalClientProfile(slug);
+  const [customerPhone, setCustomerPhone] = useState(initialProfile.phone);
+  const [customerName, setCustomerName] = useState(initialProfile.name);
   const [customerProfile, setCustomerProfile] = useState(null);
-  const [lookingUp, setLookingUp] = useState(false);
   const [cancellingId, setCancellingId] = useState(null);
 
   // Estado de reserva
@@ -58,34 +97,55 @@ export default function PublicShop() {
 
   // Modal fila virtual
   const [queueModal, setQueueModal] = useState(false);
-  const [qName, setQName] = useState("");
-  const [qPhone, setQPhone] = useState("");
+  const [qName, setQName] = useState(initialProfile.name);
+  const [qPhone, setQPhone] = useState(initialProfile.phone);
   const [qBarberId, setQBarberId] = useState("");
   const [qResult, setQResult] = useState(null);
   const [qSubmitting, setQSubmitting] = useState(false);
 
+  // Modal otras barberias cercanas con turno disponible
+  const [nearbyModal, setNearbyModal] = useState(false);
+  const [nearbyShops, setNearbyShops] = useState([]);
+  const [nearbyLoading, setNearbyLoading] = useState(false);
+  const [nearbyGeoStatus, setNearbyGeoStatus] = useState("");
+
   // Tarjeta de fidelidad
-  const [loyaltyPhone, setLoyaltyPhone] = useState("");
+  const [loyaltyPhone, setLoyaltyPhone] = useState(initialProfile.phone);
   const [loyaltyData, setLoyaltyData] = useState(null);
   const [loyaltyLoading, setLoyaltyLoading] = useState(false);
 
-  // Capturar evento de instalacion PWA
+  // Guardar esta barberia como inicio de la PWA del cliente
   useEffect(() => {
-    function onBeforeInstall(e) {
-      e.preventDefault();
-      setInstallPrompt(e);
+    if (slug) {
+      localStorage.setItem("barberia_home_slug", slug);
     }
-    window.addEventListener("beforeinstallprompt", onBeforeInstall);
-    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+  }, [slug]);
+
+  // Escuchar evento global de instalacion PWA
+  useEffect(() => {
+    if (window.__deferredPwaPrompt) {
+      setInstallPrompt(window.__deferredPwaPrompt);
+    }
+    function onReady() {
+      if (window.__deferredPwaPrompt) {
+        setInstallPrompt(window.__deferredPwaPrompt);
+      }
+    }
+    window.addEventListener("pwa-prompt-ready", onReady);
+    return () => window.removeEventListener("pwa-prompt-ready", onReady);
   }, []);
 
   async function handleInstallPwa() {
     if (!installPrompt) return;
     installPrompt.prompt();
     const { outcome } = await installPrompt.userChoice;
-    if (outcome === "accepted") setInstallPrompt(null);
+    if (outcome === "accepted") {
+      window.__deferredPwaPrompt = null;
+      setInstallPrompt(null);
+    }
   }
 
+  // Consulta silenciosa del cliente en esta barberia (citas proximas, sellos y barbero favorito)
   const lookupCustomer = useCallback(
     async (phoneVal, shopBarbers = null) => {
       const clean = (phoneVal || "").replace(/\D/g, "");
@@ -93,19 +153,18 @@ export default function PublicShop() {
         setCustomerProfile(null);
         return;
       }
-      setLookingUp(true);
       try {
         const res = await apiRequest(
           `/api/public/${slug}/customer/${encodeURIComponent(clean)}`,
           { auth: false }
         );
         setCustomerProfile(res);
-        localStorage.setItem(storageKey, clean);
         if (res.found && res.customer_name) {
-          setCustomerName(res.customer_name);
+          setCustomerName((prev) => prev || res.customer_name);
           setQName((prev) => prev || res.customer_name);
           setQPhone((prev) => prev || clean);
           setLoyaltyPhone((prev) => prev || clean);
+          saveGlobalClientProfile(res.customer_name, clean);
           setLoyaltyData({
             found: true,
             customer_name: res.customer_name,
@@ -120,27 +179,32 @@ export default function PublicShop() {
         }
       } catch {
         setCustomerProfile(null);
-      } finally {
-        setLookingUp(false);
       }
     },
-    [slug, storageKey, data?.barbers]
+    [slug, data?.barbers]
   );
 
+  // Cargar barberia y precargar perfil global del cliente al cambiar de slug
   useEffect(() => {
     setLoading(true);
     setError("");
+    setBookingResult(null);
+    setSelectedSlot("");
+
+    const prof = loadGlobalClientProfile(slug);
+    setCustomerName(prof.name);
+    setCustomerPhone(prof.phone);
+    setQName(prof.name);
+    setQPhone(prof.phone);
+    setLoyaltyPhone(prof.phone);
+
     apiRequest(`/api/public/${slug}`, { auth: false })
       .then((res) => {
         setData(res);
-        if (res.services?.length) setSelectedService(res.services[0]);
-        if (res.barbers?.length) setSelectedBarber(res.barbers[0]);
-        const savedPhone = localStorage.getItem(storageKey);
-        if (savedPhone) {
-          setCustomerPhone(savedPhone);
-          setQPhone(savedPhone);
-          setLoyaltyPhone(savedPhone);
-          lookupCustomer(savedPhone, res.barbers);
+        setSelectedService(res.services?.[0] || null);
+        setSelectedBarber(res.barbers?.[0] || null);
+        if (prof.phone) {
+          lookupCustomer(prof.phone, res.barbers);
         }
       })
       .catch((err) => setError(err.message || "No se pudo cargar esta barbería"))
@@ -210,12 +274,61 @@ export default function PublicShop() {
       .finally(() => setLoadingSlots(false));
   }, [slug, selectedBarber, selectedService, targetDate]);
 
+  async function fetchNearbyShops(lat = null, lng = null) {
+    setNearbyLoading(true);
+    try {
+      const params = new URLSearchParams({
+        exclude_slug: slug,
+        target_date: targetDate,
+      });
+      if (lat !== null && lng !== null) {
+        params.set("lat", String(lat));
+        params.set("lng", String(lng));
+      }
+      const res = await apiRequest(`/api/public/nearby?${params.toString()}`, { auth: false });
+      setNearbyShops(res.shops || []);
+    } catch {
+      setNearbyShops([]);
+    } finally {
+      setNearbyLoading(false);
+    }
+  }
+
+  function handleOpenNearby() {
+    setNearbyModal(true);
+    setNearbyGeoStatus("Buscando barberías cercanas con turno...");
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setNearbyGeoStatus("Ordenadas por cercanía y disponibilidad");
+          fetchNearbyShops(pos.coords.latitude, pos.coords.longitude);
+        },
+        () => {
+          setNearbyGeoStatus("Mostrando otras barberías con turnos disponibles");
+          fetchNearbyShops(null, null);
+        },
+        { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
+      );
+    } else {
+      setNearbyGeoStatus("Mostrando otras barberías con turnos disponibles");
+      fetchNearbyShops(null, null);
+    }
+  }
+
+  function handleSwitchToShop(targetSlug) {
+    // Persistir datos actuales del cliente para llevarlos listos a la otra barberia
+    saveGlobalClientProfile(customerName, customerPhone);
+    setNearbyModal(false);
+    navigate(`/b/${targetSlug}`);
+  }
+
   async function handleBook(e) {
     e.preventDefault();
     if (!selectedService || !selectedBarber || !selectedSlot) return;
     setBookingError("");
     setBookingBusy(true);
     try {
+      saveGlobalClientProfile(customerName, customerPhone);
       const res = await apiRequest(`/api/public/${slug}/bookings`, {
         method: "POST",
         auth: false,
@@ -258,6 +371,7 @@ export default function PublicShop() {
     e.preventDefault();
     setQSubmitting(true);
     try {
+      saveGlobalClientProfile(qName, qPhone);
       const res = await apiRequest(`/api/public/${slug}/queue/join`, {
         method: "POST",
         auth: false,
@@ -269,7 +383,8 @@ export default function PublicShop() {
         },
       });
       setQResult(res);
-      localStorage.setItem(storageKey, qPhone.replace(/\D/g, ""));
+      setCustomerName((prev) => prev || qName);
+      setCustomerPhone((prev) => prev || qPhone);
     } catch (err) {
       alert(err.message || "No se pudo tomar turno");
     } finally {
@@ -287,6 +402,9 @@ export default function PublicShop() {
         { auth: false }
       );
       setLoyaltyData(res);
+      if (res.found) {
+        saveGlobalClientProfile(res.customer_name, loyaltyPhone.trim());
+      }
     } catch {
       setLoyaltyData(null);
     } finally {
@@ -308,7 +426,7 @@ export default function PublicShop() {
         <Scissors className="h-10 w-10 text-zinc-600 mb-3" />
         <h1 className="font-display text-2xl font-bold uppercase">Barbería no disponible</h1>
         <p className="mt-1 text-sm text-zinc-400">{error}</p>
-        <Link to="/" className="btn-secondary mt-5">
+        <Link to="/?home=1" className="btn-secondary mt-5">
           Volver al inicio
         </Link>
       </div>
@@ -382,6 +500,16 @@ export default function PublicShop() {
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenNearby}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-300 backdrop-blur-md transition hover:bg-amber-500/25"
+                title="Ver otras barberías cerca con turno disponible"
+              >
+                <Compass className="h-4 w-4" />
+                <span className="hidden sm:inline">Barberías cerca</span>
+              </button>
+
               {shop.google_maps_url && (
                 <a
                   href={shop.google_maps_url}
@@ -472,59 +600,7 @@ export default function PublicShop() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-5 relative z-20 space-y-5">
-        {/* Identificacion rapida por numero de WhatsApp (App o WhatsApp) */}
-        <section className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-              {customerProfile?.found ? (
-                <UserCheck className="h-5 w-5 text-emerald-400" />
-              ) : (
-                <Phone className="h-5 w-5" />
-              )}
-            </div>
-            <div className="min-w-0">
-              {customerProfile?.found ? (
-                <>
-                  <p className="text-sm font-bold text-white truncate">
-                    ¡Hola de nuevo, {customerProfile.customer_name}!
-                  </p>
-                  <p className="text-xs text-zinc-400">
-                    Número reconocido • {customerProfile.loyalty_stamps}/
-                    {customerProfile.target_cuts} sellos • Puedes agendar aquí o por WhatsApp
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm font-bold text-white">¿Ya tienes tu número registrado?</p>
-                  <p className="text-xs text-zinc-400">
-                    Ingresa tu WhatsApp para cargar tus datos, tus citas y agendar en 1 clic.
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <input
-              type="tel"
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-              onBlur={() => lookupCustomer(customerPhone)}
-              placeholder="Tu WhatsApp (300...)"
-              className="input-field py-2 text-xs w-44"
-            />
-            <button
-              type="button"
-              onClick={() => lookupCustomer(customerPhone)}
-              disabled={lookingUp}
-              className="btn-secondary py-2 px-3 text-xs"
-            >
-              {lookingUp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Buscar"}
-            </button>
-          </div>
-        </section>
-
-        {/* Proximas citas del cliente reconocido (con boton de cancelar) */}
+        {/* Proximas citas del cliente (solo se muestra si tiene citas activas) */}
         {customerProfile?.upcoming_appointments?.length > 0 && (
           <section className="card p-4 border-amber-500/30 bg-amber-500/5 space-y-2.5">
             <p className="text-xs font-bold uppercase tracking-wider text-amber-400">
@@ -804,9 +880,18 @@ export default function PublicShop() {
                         <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
                       </div>
                     ) : slots.length === 0 ? (
-                      <p className="text-xs text-zinc-400 py-2">
-                        No hay horarios disponibles para esta fecha (día cerrado o agenda llena).
-                      </p>
+                      <div className="space-y-3 py-2">
+                        <p className="text-xs text-zinc-400">
+                          No hay horarios disponibles para esta fecha (día cerrado o agenda llena).
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleOpenNearby}
+                          className="btn-secondary w-full py-2.5 text-xs border-amber-500/40 text-amber-300 hover:bg-amber-500/15"
+                        >
+                          <Compass className="h-4 w-4" /> Ver otras barberías cerca con turno
+                        </button>
+                      </div>
                     ) : (
                       <div className="grid grid-cols-4 gap-2">
                         {slots.map((slot) => (
@@ -861,7 +946,10 @@ export default function PublicShop() {
                       required
                       value={customerPhone}
                       onChange={(e) => setCustomerPhone(e.target.value)}
-                      onBlur={() => lookupCustomer(customerPhone)}
+                      onBlur={() => {
+                        saveGlobalClientProfile(customerName, customerPhone);
+                        lookupCustomer(customerPhone);
+                      }}
                       placeholder="WhatsApp (ej. 3001234567)"
                       className="input-field"
                     />
@@ -1020,12 +1108,119 @@ export default function PublicShop() {
           </div>
         )}
 
-        <footer className="pt-6 text-center md:hidden">
-          <Link to="/login" className="text-xs text-zinc-500 hover:text-amber-400 transition">
+        {/* Pie con acceso rapido a otras barberias cercanas en movil */}
+        <footer className="pt-4 flex flex-col items-center gap-3 text-center">
+          <button
+            type="button"
+            onClick={handleOpenNearby}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-4 py-2 text-xs font-semibold text-zinc-300 hover:border-amber-500/40 hover:text-amber-300 transition"
+          >
+            <Compass className="h-3.5 w-3.5 text-amber-400" />
+            ¿Necesitas turno ya? Ver otras barberías cerca
+          </button>
+          <Link to="/login" className="text-xs text-zinc-500 hover:text-amber-400 transition md:hidden">
             ¿Eres barbero o dueño? Ingresar al panel
           </Link>
         </footer>
       </main>
+
+      {/* Modal Otras Barberias Cercanas */}
+      {nearbyModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="glass-card w-full max-w-md max-h-[85vh] flex flex-col p-5 space-y-4 animate-fade-up">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-xl font-bold uppercase flex items-center gap-2">
+                  <Compass className="h-5 w-5 text-amber-400" /> Barberías Cerca
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">{nearbyGeoStatus}</p>
+              </div>
+              <button
+                onClick={() => setNearbyModal(false)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {customerName || customerPhone ? (
+              <p className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-300">
+                Tus datos ({customerName || customerPhone}) se llevarán listos para agendar en 1 clic.
+              </p>
+            ) : null}
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              {nearbyLoading ? (
+                <div className="py-10 flex justify-center">
+                  <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+                </div>
+              ) : nearbyShops.length === 0 ? (
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-6 text-center text-xs text-zinc-400">
+                  No hay otras barberías registradas cerca en este momento.
+                </div>
+              ) : (
+                nearbyShops.map((s) => (
+                  <div
+                    key={s.slug}
+                    className="rounded-2xl border border-zinc-800 bg-zinc-950/85 p-3.5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {s.logo_url ? (
+                          <img
+                            src={s.logo_url}
+                            alt={s.name}
+                            className="h-11 w-11 shrink-0 rounded-xl object-cover border border-white/15"
+                          />
+                        ) : (
+                          <div
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-950"
+                            style={{ backgroundColor: s.accent_color || "#F59E0B" }}
+                          >
+                            <Store className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white truncate">{s.name}</p>
+                          <p className="text-xs text-zinc-400 truncate">
+                            {s.address || "Sede cercana"}
+                          </p>
+                        </div>
+                      </div>
+                      {s.distance_km !== null && (
+                        <span className="shrink-0 rounded-lg bg-zinc-800 px-2 py-1 text-[11px] font-bold text-amber-300">
+                          {s.distance_km} km
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+                      <div className="text-[11px]">
+                        {s.has_availability ? (
+                          <span className="font-bold text-emerald-400">
+                            🟢 Próximo turno: {s.next_slot} ({s.available_slots_count} libres)
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-zinc-500">
+                            Sin turnos disponibles para {targetDate}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchToShop(s.slug)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-400 shrink-0"
+                      >
+                        Agendar <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Fila Virtual */}
       {queueModal && (

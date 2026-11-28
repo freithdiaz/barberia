@@ -79,6 +79,8 @@ class TenantBrandingUpdate(BaseModel):
     logo_url: str | None = None
     accent_color: str | None = None
     address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     whatsapp_phone: str | None = None
     google_maps_url: str | None = None
     loyalty_target_cuts: int | None = None
@@ -96,6 +98,8 @@ class TenantOut(BaseModel):
     logo_url: str | None = None
     accent_color: str
     address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     whatsapp_phone: str | None = None
     google_maps_url: str | None = None
     plan: str

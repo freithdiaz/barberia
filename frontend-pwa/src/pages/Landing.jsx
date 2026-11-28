@@ -1,95 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ArrowRight,
   CalendarCheck,
-  ChevronDown,
-  MapPin,
   MessageCircle,
   Scissors,
-  Search,
   ShieldCheck,
   Sparkles,
-  Store,
   Users,
 } from "lucide-react";
 import CinematicBackdrop from "../components/CinematicBackdrop";
-import { apiRequest } from "../lib/api";
 import { CINEMATIC_FRAMES, SERVICE_IMAGES } from "../lib/media";
 
-function slugify(text) {
-  return (text || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
 export default function Landing() {
-  const [query, setQuery] = useState("");
-  const [shops, setShops] = useState([]);
-  const [selectedSlug, setSelectedSlug] = useState("");
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [loadingShops, setLoadingShops] = useState(true);
-  const boxRef = useRef(null);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
+  // Si el cliente ya abrio o instalo la app desde el link de una barberia, ir directo a su barberia
   useEffect(() => {
-    apiRequest("/api/public/shops", { auth: false })
-      .then((res) => setShops(res.shops || []))
-      .catch(() => setShops([]))
-      .finally(() => setLoadingShops(false));
-  }, []);
-
-  useEffect(() => {
-    function handleOutside(e) {
-      if (boxRef.current && !boxRef.current.contains(e.target)) {
-        setDropdownOpen(false);
-      }
+    if (searchParams.get("home") === "1") return;
+    const savedSlug = localStorage.getItem("barberia_home_slug");
+    if (savedSlug) {
+      navigate(`/b/${savedSlug}`, { replace: true });
     }
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, []);
-
-  const filteredShops = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return shops;
-    return shops.filter(
-      (s) =>
-        (s.name || "").toLowerCase().includes(q) ||
-        (s.slug || "").toLowerCase().includes(q) ||
-        (s.address || "").toLowerCase().includes(q)
-    );
-  }, [shops, query]);
-
-  function handleSelectShop(shop) {
-    setSelectedSlug(shop.slug);
-    setQuery(shop.name);
-    setDropdownOpen(false);
-    navigate(`/b/${shop.slug}`);
-  }
-
-  function handleGoShop(e) {
-    e.preventDefault();
-    if (selectedSlug) {
-      navigate(`/b/${selectedSlug}`);
-      return;
-    }
-    if (filteredShops.length === 1) {
-      navigate(`/b/${filteredShops[0].slug}`);
-      return;
-    }
-    const clean = slugify(query);
-    if (clean) navigate(`/b/${clean}`);
-  }
+  }, [navigate, searchParams]);
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       {/* HERO CINEMATOGRAFICO */}
-      <section className="relative min-h-[88vh] flex flex-col justify-between overflow-hidden">
+      <section className="relative min-h-[82vh] flex flex-col justify-between overflow-hidden">
         <CinematicBackdrop
           frames={CINEMATIC_FRAMES}
           intervalMs={6000}
@@ -132,110 +70,18 @@ export default function Landing() {
           </h1>
 
           <p className="mt-5 max-w-xl text-sm leading-relaxed text-zinc-300 sm:text-base">
-            Elige tu barbería de la lista, reserva en segundos desde la app o por WhatsApp y mira la
-            fila en tiempo real.
+            Cada barbería recibe su propia app instalable, bot de WhatsApp 24/7, tablero TV en vivo
+            y control total de caja, comisiones y clientes.
           </p>
 
-          {/* Buscador con lista desplegable */}
-          <div ref={boxRef} className="relative mt-8 w-full max-w-xl">
-            <form
-              onSubmit={handleGoShop}
-              className="flex w-full flex-col gap-2.5 rounded-2xl border border-white/15 bg-zinc-950/80 p-2 backdrop-blur-xl shadow-2xl sm:flex-row"
-            >
-              <div className="relative flex flex-1 items-center">
-                <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400" />
-                <input
-                  type="text"
-                  value={query}
-                  onFocus={() => setDropdownOpen(true)}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setSelectedSlug("");
-                    setDropdownOpen(true);
-                  }}
-                  placeholder={
-                    loadingShops
-                      ? "Cargando barberías..."
-                      : shops.length
-                      ? "Selecciona o busca tu barbería..."
-                      : "Escribe el nombre de tu barbería..."
-                  }
-                  className="w-full rounded-xl bg-transparent py-3 pl-10 pr-9 text-sm text-white placeholder-zinc-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setDropdownOpen((v) => !v)}
-                  className="absolute right-2.5 rounded-lg p-1 text-zinc-400 hover:text-amber-400"
-                  title="Ver lista de barberías"
-                >
-                  <ChevronDown
-                    className={`h-4 w-4 transition-transform ${dropdownOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-              </div>
-              <button type="submit" className="btn-primary whitespace-nowrap py-3 px-6">
-                Entrar <ArrowRight className="h-4 w-4" />
-              </button>
-            </form>
-
-            {/* Dropdown desplegable */}
-            {dropdownOpen && (
-              <div className="absolute left-0 right-0 top-full z-40 mt-2 max-h-72 overflow-y-auto rounded-2xl border border-white/15 bg-zinc-950/95 p-1.5 text-left shadow-2xl backdrop-blur-xl">
-                {loadingShops ? (
-                  <p className="px-3 py-4 text-center text-xs text-zinc-400">
-                    Cargando barberías disponibles...
-                  </p>
-                ) : filteredShops.length === 0 ? (
-                  <p className="px-3 py-4 text-center text-xs text-zinc-400">
-                    No encontramos barberías con "{query}".
-                  </p>
-                ) : (
-                  filteredShops.map((shop) => (
-                    <button
-                      type="button"
-                      key={shop.slug}
-                      onClick={() => handleSelectShop(shop)}
-                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-zinc-800/90"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        {shop.logo_url ? (
-                          <img
-                            src={shop.logo_url}
-                            alt={shop.name}
-                            className="h-9 w-9 shrink-0 rounded-xl object-cover border border-white/10"
-                          />
-                        ) : (
-                          <div
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-950"
-                            style={{ backgroundColor: shop.accent_color || "#F59E0B" }}
-                          >
-                            <Store className="h-4 w-4" />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-white">{shop.name}</p>
-                          <p className="truncate text-xs text-zinc-400 flex items-center gap-1">
-                            <MapPin className="h-3 w-3 shrink-0 text-amber-400" />
-                            {shop.address || `/b/${shop.slug}`}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300">
-                        Abrir →
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <Link to="/login" className="btn-primary py-3.5 px-7 text-sm">
+              Ingresar al Panel de mi Barbería
+            </Link>
           </div>
 
-          <p className="mt-4 text-[11px] text-zinc-400">
-            ¿Tienes barbería?{" "}
-            <Link to="/login" className="text-amber-400 font-semibold hover:underline">
-              Inicia sesión en tu panel
-            </Link>{" "}
-            • 3 meses gratis de prueba.
+          <p className="mt-5 text-xs text-zinc-400">
+            ¿Eres cliente? Abre el enlace o escanea el código QR que te compartió tu barbería.
           </p>
         </div>
       </section>

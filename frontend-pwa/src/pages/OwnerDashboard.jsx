@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Loader2,
   LogOut,
+  MapPin,
   Megaphone,
   Palette,
   Pencil,
@@ -130,6 +131,8 @@ export default function OwnerDashboard() {
     logo_url: "",
     accent_color: "#F59E0B",
     address: "",
+    latitude: "",
+    longitude: "",
     whatsapp_phone: "",
     google_maps_url: "",
     loyalty_target_cuts: 8,
@@ -165,6 +168,8 @@ export default function OwnerDashboard() {
         logo_url: s.logo_url || "",
         accent_color: s.accent_color || "#F59E0B",
         address: s.address || "",
+        latitude: s.latitude ?? "",
+        longitude: s.longitude ?? "",
         whatsapp_phone: s.whatsapp_phone || "",
         google_maps_url: s.google_maps_url || "",
         loyalty_target_cuts: s.loyalty_target_cuts || 8,
@@ -550,6 +555,8 @@ export default function OwnerDashboard() {
         method: "PATCH",
         body: {
           ...branding,
+          latitude: branding.latitude !== "" ? Number(branding.latitude) : null,
+          longitude: branding.longitude !== "" ? Number(branding.longitude) : null,
           loyalty_target_cuts: Number(branding.loyalty_target_cuts),
           open_hour: Number(branding.open_hour),
           close_hour: Number(branding.close_hour),
@@ -1863,6 +1870,58 @@ export default function OwnerDashboard() {
                       onChange={(e) => setBranding({ ...branding, address: e.target.value })}
                       className="input-field"
                     />
+                  </div>
+
+                  {/* Ubicacion GPS para aparecer en "Barberias cerca" */}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-950/70 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+                        <MapPin className="h-3.5 w-3.5 text-amber-400" /> Ubicación GPS del local
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!navigator.geolocation) {
+                            alert("Tu navegador no soporta geolocalización.");
+                            return;
+                          }
+                          navigator.geolocation.getCurrentPosition(
+                            (pos) => {
+                              setBranding((prev) => ({
+                                ...prev,
+                                latitude: Number(pos.coords.latitude.toFixed(6)),
+                                longitude: Number(pos.coords.longitude.toFixed(6)),
+                              }));
+                            },
+                            () => alert("No se pudo obtener el GPS. Verifica los permisos del navegador.")
+                          );
+                        }}
+                        className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/25"
+                      >
+                        Capturar GPS actual
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        step="any"
+                        placeholder="Latitud (ej. 6.2901)"
+                        value={branding.latitude}
+                        onChange={(e) => setBranding({ ...branding, latitude: e.target.value })}
+                        className="input-field py-2 text-xs"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        placeholder="Longitud (ej. -75.568)"
+                        value={branding.longitude}
+                        onChange={(e) => setBranding({ ...branding, longitude: e.target.value })}
+                        className="input-field py-2 text-xs"
+                      />
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Permite que clientes cercanos encuentren tu barbería cuando otra esté llena.
+                    </p>
                   </div>
 
                   <div>

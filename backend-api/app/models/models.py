@@ -25,6 +25,8 @@ class Tenant(Base):
     logo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     accent_color: Mapped[str] = mapped_column(String(16), default="#F59E0B", nullable=False)
     address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     whatsapp_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     google_maps_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
