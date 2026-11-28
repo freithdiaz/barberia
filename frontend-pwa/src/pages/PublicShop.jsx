@@ -447,32 +447,7 @@ export default function PublicShop() {
     : null;
 
   return (
-    <div className="min-h-screen bg-zinc-950 pb-20">
-      {/* Banner instalar PWA */}
-      {installPrompt && !installDismissed && (
-        <div className="sticky top-0 z-40 border-b border-amber-500/30 bg-zinc-950/95 px-4 py-2.5 backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs text-zinc-200 min-w-0">
-              <Download className="h-4 w-4 shrink-0 text-amber-400" />
-              <span className="truncate">
-                Instala <strong>{shop.name}</strong> en tu celular para agendar en 1 toque.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button onClick={handleInstallPwa} className="btn-primary py-1.5 px-3 text-xs">
-                Instalar
-              </button>
-              <button
-                onClick={() => setInstallDismissed(true)}
-                className="text-zinc-400 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
+    <div className="min-h-screen bg-zinc-950 pb-20 overflow-x-hidden">
       {/* HERO CINEMATOGRAFICO RESPONSIVO (Movil + Escritorio) */}
       <header className="relative h-64 sm:h-72 lg:h-80 overflow-hidden border-b border-zinc-900">
         <CinematicBackdrop

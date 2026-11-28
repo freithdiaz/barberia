@@ -292,34 +292,36 @@ export default function BarberDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 pb-16">
+    <div className="min-h-screen bg-zinc-950 pb-16 overflow-x-hidden">
       <header className="relative overflow-hidden border-b border-zinc-900">
         <CinematicBackdrop
           intervalMs={9000}
           overlayClassName="bg-gradient-to-r from-zinc-950/90 via-zinc-950/80 to-zinc-950/90"
         />
-        <div className="relative z-10 mx-auto flex max-w-5xl items-center justify-between px-4 sm:px-6 lg:px-8 py-5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 shadow-lg shadow-amber-500/20">
+        <div className="relative z-10 mx-auto flex max-w-5xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 shadow-lg shadow-amber-500/20">
               <Scissors className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="font-display text-xl font-bold uppercase tracking-wide leading-tight text-white">
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg sm:text-xl font-bold uppercase tracking-wide leading-tight text-white">
                 {user?.name}
               </h1>
-              <p className="text-[11px] font-medium text-amber-400/90">Panel de Barbero • En Vivo</p>
+              <p className="truncate text-[11px] font-medium text-amber-400/90">
+                Panel de Barbero • En Vivo
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {user?.role === "owner" && (
-              <Link to="/owner" className="btn-secondary text-xs py-2 px-3">
+              <Link to="/owner" className="btn-secondary text-xs py-2 px-2.5 sm:px-3 whitespace-nowrap">
                 Ir a Dueño
               </Link>
             )}
             <button
               onClick={logout}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/40 text-zinc-300 backdrop-blur hover:border-red-500/40 hover:text-white"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-black/40 text-zinc-300 backdrop-blur hover:border-red-500/40 hover:text-white"
               title="Cerrar sesión"
             >
               <LogOut className="h-4 w-4" />
@@ -328,7 +330,7 @@ export default function BarberDashboard() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pt-5 space-y-5">
+      <main className="mx-auto max-w-5xl px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-5 space-y-4 sm:space-y-5">
         {/* Switch grande Modo Ocupado */}
         <section
           className={`card p-4 border-2 transition ${
@@ -336,50 +338,52 @@ export default function BarberDashboard() {
           }`}
         >
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                 Estado en Silla
               </p>
-              <p className={`text-base font-extrabold mt-0.5 ${isBusy ? "text-red-400" : "text-emerald-400"}`}>
+              <p className={`text-sm sm:text-base font-extrabold mt-0.5 leading-snug ${isBusy ? "text-red-400" : "text-emerald-400"}`}>
                 {isBusy ? "🔴 EN SILLA (Bot atendiendo)" : "🟢 DISPONIBLE"}
               </p>
             </div>
             <button
               onClick={toggleBusy}
               disabled={busyLoading}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold transition whitespace-nowrap ${
                 isBusy
                   ? "bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
                   : "bg-red-500 text-white hover:bg-red-400"
               }`}
             >
               {busyLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
-              {isBusy ? "Marcar Libre" : "Activar Ocupado"}
+              {isBusy ? "Marcar Libre" : "Ocupado"}
             </button>
           </div>
         </section>
 
         {/* Tabs: Mi Agenda | Mi Horario y Disponibilidad */}
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 sm:inline-flex gap-2 w-full sm:w-auto">
           <button
             onClick={() => setTab("agenda")}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs sm:text-sm font-semibold transition ${
               tab === "agenda"
                 ? "bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/20"
                 : "border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
             }`}
           >
-            <Calendar className="h-4 w-4" /> Mi Agenda
+            <Calendar className="h-4 w-4 shrink-0" />
+            <span>Mi Agenda</span>
           </button>
           <button
             onClick={() => setTab("schedule")}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs sm:text-sm font-semibold transition ${
               tab === "schedule"
                 ? "bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/20"
                 : "border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
             }`}
           >
-            <CalendarClock className="h-4 w-4" /> Mi Horario y Disponibilidad
+            <CalendarClock className="h-4 w-4 shrink-0" />
+            <span className="truncate">Mi Horario</span>
           </button>
         </div>
 
@@ -520,11 +524,11 @@ export default function BarberDashboard() {
               </div>
             ) : (
               <>
-                <form onSubmit={handleSaveSchedule} className="card p-5 space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                <form onSubmit={handleSaveSchedule} className="card p-4 sm:p-5 space-y-4 overflow-hidden">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="min-w-0">
                       <h2 className="font-bold text-base text-white flex items-center gap-2">
-                        <CalendarClock className="h-4 w-4 text-amber-400" /> Días y Horario Laboral
+                        <CalendarClock className="h-4 w-4 shrink-0 text-amber-400" /> Días y Horario Laboral
                       </h2>
                       <p className="text-xs text-zinc-400 mt-0.5">
                         Define qué días trabajas, tu hora de entrada/salida y tu descanso opcional.
@@ -534,13 +538,13 @@ export default function BarberDashboard() {
                     <button
                       type="button"
                       onClick={handleCopyMondayToActive}
-                      className="btn-secondary py-1.5 px-3 text-xs"
+                      className="btn-secondary py-2 px-3 text-xs w-full sm:w-auto shrink-0"
                     >
                       <Copy className="h-3.5 w-3.5 text-amber-400" /> Copiar horario del Lunes
                     </button>
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     {WEEK_DAYS.map((d) => {
                       const cfg = schedule[d.key] || {
                         working: true,
@@ -552,15 +556,15 @@ export default function BarberDashboard() {
                       return (
                         <div
                           key={d.key}
-                          className={`rounded-xl border p-3 text-xs transition ${
+                          className={`rounded-xl border p-3 text-xs transition overflow-hidden ${
                             cfg.working
                               ? "border-zinc-800 bg-zinc-950/80"
                               : "border-zinc-900 bg-zinc-950/40 opacity-70"
                           }`}
                         >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-center justify-between sm:justify-start gap-3 sm:w-44">
-                              <span className="font-bold text-sm text-white w-24">{d.label}</span>
+                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                            <div className="flex items-center justify-between lg:justify-start gap-3 lg:w-44 shrink-0">
+                              <span className="font-bold text-sm text-white">{d.label}</span>
                               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                 <input
                                   type="checkbox"
@@ -584,76 +588,86 @@ export default function BarberDashboard() {
                             </div>
 
                             {cfg.working ? (
-                              <div className="flex flex-wrap items-center gap-3">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-zinc-400">Turno:</span>
-                                  <input
-                                    type="time"
-                                    value={cfg.open}
-                                    onChange={(e) =>
-                                      setSchedule((prev) => ({
-                                        ...prev,
-                                        [d.key]: { ...cfg, open: e.target.value },
-                                      }))
-                                    }
-                                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-white"
-                                  />
-                                  <span className="text-zinc-500">a</span>
-                                  <input
-                                    type="time"
-                                    value={cfg.close}
-                                    onChange={(e) =>
-                                      setSchedule((prev) => ({
-                                        ...prev,
-                                        [d.key]: { ...cfg, close: e.target.value },
-                                      }))
-                                    }
-                                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-white"
-                                  />
-                                </div>
-
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-zinc-400">Almuerzo:</span>
-                                  <input
-                                    type="time"
-                                    value={cfg.break_start || ""}
-                                    onChange={(e) =>
-                                      setSchedule((prev) => ({
-                                        ...prev,
-                                        [d.key]: { ...cfg, break_start: e.target.value },
-                                      }))
-                                    }
-                                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
-                                    title="Inicio almuerzo (opcional)"
-                                  />
-                                  <span className="text-zinc-500">-</span>
-                                  <input
-                                    type="time"
-                                    value={cfg.break_end || ""}
-                                    onChange={(e) =>
-                                      setSchedule((prev) => ({
-                                        ...prev,
-                                        [d.key]: { ...cfg, break_end: e.target.value },
-                                      }))
-                                    }
-                                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
-                                    title="Fin almuerzo (opcional)"
-                                  />
-                                  {(cfg.break_start || cfg.break_end) && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1 min-w-0">
+                                {/* Turno */}
+                                <div className="space-y-1 min-w-0">
+                                  <span className="block text-[11px] font-semibold text-zinc-400">
+                                    Turno (Entrada – Salida)
+                                  </span>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      type="time"
+                                      value={cfg.open}
+                                      onChange={(e) =>
                                         setSchedule((prev) => ({
                                           ...prev,
-                                          [d.key]: { ...cfg, break_start: "", break_end: "" },
+                                          [d.key]: { ...cfg, open: e.target.value },
                                         }))
                                       }
-                                      className="text-zinc-500 hover:text-red-400"
-                                      title="Quitar descanso"
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
+                                      className="w-full min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                    />
+                                    <input
+                                      type="time"
+                                      value={cfg.close}
+                                      onChange={(e) =>
+                                        setSchedule((prev) => ({
+                                          ...prev,
+                                          [d.key]: { ...cfg, close: e.target.value },
+                                        }))
+                                      }
+                                      className="w-full min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                    />
+                                  </div>
+                                </div>
+
+                                {/* Almuerzo / Descanso */}
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-semibold text-zinc-400">
+                                      Almuerzo (opcional)
+                                    </span>
+                                    {(cfg.break_start || cfg.break_end) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSchedule((prev) => ({
+                                            ...prev,
+                                            [d.key]: { ...cfg, break_start: "", break_end: "" },
+                                          }))
+                                        }
+                                        className="text-[11px] text-zinc-400 hover:text-red-400 inline-flex items-center gap-0.5"
+                                        title="Quitar descanso"
+                                      >
+                                        <X className="h-3 w-3" /> Quitar
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      type="time"
+                                      value={cfg.break_start || ""}
+                                      onChange={(e) =>
+                                        setSchedule((prev) => ({
+                                          ...prev,
+                                          [d.key]: { ...cfg, break_start: e.target.value },
+                                        }))
+                                      }
+                                      className="w-full min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
+                                      title="Inicio almuerzo (opcional)"
+                                    />
+                                    <input
+                                      type="time"
+                                      value={cfg.break_end || ""}
+                                      onChange={(e) =>
+                                        setSchedule((prev) => ({
+                                          ...prev,
+                                          [d.key]: { ...cfg, break_end: e.target.value },
+                                        }))
+                                      }
+                                      className="w-full min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
+                                      title="Fin almuerzo (opcional)"
+                                    />
+                                  </div>
                                 </div>
                               </div>
                             ) : (

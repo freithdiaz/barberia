@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import PwaInstallBanner from "./components/PwaInstallBanner";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import PublicShop from "./pages/PublicShop";
@@ -31,6 +32,7 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <PwaInstallBanner />
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
