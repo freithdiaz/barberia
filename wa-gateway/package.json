@@ -1,0 +1,17 @@
+{
+  "name": "barberia-wa-gateway",
+  "version": "1.0.0",
+  "description": "Microservicio WhatsApp Multi-Tenant con Baileys y Redis para Barberia SaaS (Parte 1)",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "express": "^4.21.1",
+    "ioredis": "^5.4.1",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4"
+  }
+}

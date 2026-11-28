@@ -1,0 +1,1094 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import {
+  Award,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Download,
+  Flame,
+  Loader2,
+  MapPin,
+  MessageCircle,
+  Phone,
+  Scissors,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
+import { apiRequest, getWsUrl } from "../lib/api";
+import { formatCop, todayIsoDate } from "../lib/format";
+import { getBarberAvatar, getServiceImage } from "../lib/media";
+import CinematicBackdrop from "../components/CinematicBackdrop";
+
+export default function PublicShop() {
+  const { slug } = useParams();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [wsConnected, setWsConnected] = useState(false);
+
+  const [tab, setTab] = useState("book"); // book | promos | loyalty
+
+  // Banner Instalar PWA
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [installDismissed, setInstallDismissed] = useState(false);
+
+  // Reconocimiento de cliente por telefono (para agendar por App o WhatsApp)
+  const storageKey = `barberia_client_phone_${slug}`;
+  const [customerPhone, setCustomerPhone] = useState(() => localStorage.getItem(storageKey) || "");
+  const [customerName, setCustomerName] = useState("");
+  const [customerProfile, setCustomerProfile] = useState(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [cancellingId, setCancellingId] = useState(null);
+
+  // Estado de reserva
+  const [selectedService, setSelectedService] = useState(null);
+  const [selectedBarber, setSelectedBarber] = useState(null);
+  const [targetDate, setTargetDate] = useState(todayIsoDate());
+  const [slots, setSlots] = useState([]);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [selectedSlot, setSelectedSlot] = useState("");
+  const [setFavorite, setSetFavorite] = useState(true);
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const [bookingResult, setBookingResult] = useState(null);
+  const [bookingError, setBookingError] = useState("");
+
+  // Modal fila virtual
+  const [queueModal, setQueueModal] = useState(false);
+  const [qName, setQName] = useState("");
+  const [qPhone, setQPhone] = useState("");
+  const [qBarberId, setQBarberId] = useState("");
+  const [qResult, setQResult] = useState(null);
+  const [qSubmitting, setQSubmitting] = useState(false);
+
+  // Tarjeta de fidelidad
+  const [loyaltyPhone, setLoyaltyPhone] = useState("");
+  const [loyaltyData, setLoyaltyData] = useState(null);
+  const [loyaltyLoading, setLoyaltyLoading] = useState(false);
+
+  // Capturar evento de instalacion PWA
+  useEffect(() => {
+    function onBeforeInstall(e) {
+      e.preventDefault();
+      setInstallPrompt(e);
+    }
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+  }, []);
+
+  async function handleInstallPwa() {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    const { outcome } = await installPrompt.userChoice;
+    if (outcome === "accepted") setInstallPrompt(null);
+  }
+
+  const lookupCustomer = useCallback(
+    async (phoneVal, shopBarbers = null) => {
+      const clean = (phoneVal || "").replace(/\D/g, "");
+      if (clean.length < 7) {
+        setCustomerProfile(null);
+        return;
+      }
+      setLookingUp(true);
+      try {
+        const res = await apiRequest(
+          `/api/public/${slug}/customer/${encodeURIComponent(clean)}`,
+          { auth: false }
+        );
+        setCustomerProfile(res);
+        localStorage.setItem(storageKey, clean);
+        if (res.found && res.customer_name) {
+          setCustomerName(res.customer_name);
+          setQName((prev) => prev || res.customer_name);
+          setQPhone((prev) => prev || clean);
+          setLoyaltyPhone((prev) => prev || clean);
+          setLoyaltyData({
+            found: true,
+            customer_name: res.customer_name,
+            loyalty_stamps: res.loyalty_stamps,
+            target_cuts: res.target_cuts,
+          });
+          const list = shopBarbers || data?.barbers || [];
+          if (res.favorite_barber_id && list.length) {
+            const fav = list.find((b) => b.id === res.favorite_barber_id);
+            if (fav) setSelectedBarber(fav);
+          }
+        }
+      } catch {
+        setCustomerProfile(null);
+      } finally {
+        setLookingUp(false);
+      }
+    },
+    [slug, storageKey, data?.barbers]
+  );
+
+  useEffect(() => {
+    setLoading(true);
+    setError("");
+    apiRequest(`/api/public/${slug}`, { auth: false })
+      .then((res) => {
+        setData(res);
+        if (res.services?.length) setSelectedService(res.services[0]);
+        if (res.barbers?.length) setSelectedBarber(res.barbers[0]);
+        const savedPhone = localStorage.getItem(storageKey);
+        if (savedPhone) {
+          setCustomerPhone(savedPhone);
+          setQPhone(savedPhone);
+          setLoyaltyPhone(savedPhone);
+          lookupCustomer(savedPhone, res.barbers);
+        }
+      })
+      .catch((err) => setError(err.message || "No se pudo cargar esta barbería"))
+      .finally(() => setLoading(false));
+  }, [slug]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // WebSocket en vivo para fila virtual y estado En Silla
+  useEffect(() => {
+    if (!slug) return;
+    let ws;
+    let pingTimer;
+    try {
+      ws = new WebSocket(getWsUrl(slug));
+      ws.onopen = () => {
+        setWsConnected(true);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+        }, 25000);
+      };
+      ws.onclose = () => setWsConnected(false);
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.event === "barber.busy_changed") {
+            setData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    barbers: prev.barbers.map((b) =>
+                      b.id === msg.data.barber_id
+                        ? { ...b, is_busy: msg.data.is_busy, busy_message: msg.data.busy_message }
+                        : b
+                    ),
+                  }
+                : prev
+            );
+          } else if (msg.event === "queue.updated") {
+            setData((prev) => (prev ? { ...prev, live_queue: msg.data } : prev));
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // ignore
+    }
+    return () => {
+      if (pingTimer) clearInterval(pingTimer);
+      if (ws) ws.close();
+    };
+  }, [slug]);
+
+  // Cargar franjas horarias cuando cambia barbero, servicio o fecha
+  useEffect(() => {
+    if (!selectedBarber || !targetDate) return;
+    setLoadingSlots(true);
+    setSelectedSlot("");
+    const params = new URLSearchParams({
+      barber_id: String(selectedBarber.id),
+      target_date: targetDate,
+    });
+    if (selectedService) params.set("service_id", String(selectedService.id));
+
+    apiRequest(`/api/public/${slug}/slots?${params.toString()}`, { auth: false })
+      .then((res) => setSlots(res.slots || []))
+      .catch(() => setSlots([]))
+      .finally(() => setLoadingSlots(false));
+  }, [slug, selectedBarber, selectedService, targetDate]);
+
+  async function handleBook(e) {
+    e.preventDefault();
+    if (!selectedService || !selectedBarber || !selectedSlot) return;
+    setBookingError("");
+    setBookingBusy(true);
+    try {
+      const res = await apiRequest(`/api/public/${slug}/bookings`, {
+        method: "POST",
+        auth: false,
+        body: {
+          barber_id: selectedBarber.id,
+          service_id: selectedService.id,
+          scheduled_at: `${targetDate}T${selectedSlot}:00`,
+          customer_name: customerName,
+          customer_phone: customerPhone,
+          set_favorite_barber: setFavorite,
+        },
+      });
+      setBookingResult(res);
+      lookupCustomer(customerPhone);
+    } catch (err) {
+      setBookingError(err.message || "No se pudo agendar la cita");
+    } finally {
+      setBookingBusy(false);
+    }
+  }
+
+  async function handleCancelUpcoming(apptId) {
+    if (!window.confirm("¿Seguro que deseas cancelar esta cita?")) return;
+    setCancellingId(apptId);
+    try {
+      await apiRequest(`/api/public/${slug}/bookings/${apptId}/cancel`, {
+        method: "POST",
+        auth: false,
+        body: { customer_phone: customerPhone },
+      });
+      await lookupCustomer(customerPhone);
+    } catch (err) {
+      alert(err.message || "No se pudo cancelar la cita");
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
+  async function handleJoinQueue(e) {
+    e.preventDefault();
+    setQSubmitting(true);
+    try {
+      const res = await apiRequest(`/api/public/${slug}/queue/join`, {
+        method: "POST",
+        auth: false,
+        body: {
+          barber_id: qBarberId ? Number(qBarberId) : null,
+          service_id: selectedService?.id || null,
+          customer_name: qName,
+          customer_phone: qPhone,
+        },
+      });
+      setQResult(res);
+      localStorage.setItem(storageKey, qPhone.replace(/\D/g, ""));
+    } catch (err) {
+      alert(err.message || "No se pudo tomar turno");
+    } finally {
+      setQSubmitting(false);
+    }
+  }
+
+  async function handleCheckLoyalty(e) {
+    e.preventDefault();
+    if (!loyaltyPhone.trim()) return;
+    setLoyaltyLoading(true);
+    try {
+      const res = await apiRequest(
+        `/api/public/${slug}/loyalty/${encodeURIComponent(loyaltyPhone.trim())}`,
+        { auth: false }
+      );
+      setLoyaltyData(res);
+    } catch {
+      setLoyaltyData(null);
+    } finally {
+      setLoyaltyLoading(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-zinc-950">
+        <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-zinc-950 px-4 text-center">
+        <Scissors className="h-10 w-10 text-zinc-600 mb-3" />
+        <h1 className="font-display text-2xl font-bold uppercase">Barbería no disponible</h1>
+        <p className="mt-1 text-sm text-zinc-400">{error}</p>
+        <Link to="/" className="btn-secondary mt-5">
+          Volver al inicio
+        </Link>
+      </div>
+    );
+  }
+
+  const { shop, live_queue, barbers, services, promotions } = data;
+  const accent = shop.accent_color || "#F59E0B";
+  const shopWaDigits = (shop.wa_connected_phone || shop.whatsapp_phone || "").replace(/\D/g, "");
+  const waBookingHref = shopWaDigits
+    ? `https://wa.me/${shopWaDigits}?text=${encodeURIComponent(
+        selectedService && selectedBarber && selectedSlot
+          ? `Hola! Soy ${customerName || "cliente"}, quiero agendar ${selectedService.name} con ${
+              selectedBarber.name
+            } el ${targetDate} a las ${selectedSlot}.`
+          : "Hola"
+      )}`
+    : null;
+
+  return (
+    <div className="min-h-screen bg-zinc-950 pb-20">
+      {/* Banner instalar PWA */}
+      {installPrompt && !installDismissed && (
+        <div className="sticky top-0 z-40 border-b border-amber-500/30 bg-zinc-950/95 px-4 py-2.5 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-zinc-200 min-w-0">
+              <Download className="h-4 w-4 shrink-0 text-amber-400" />
+              <span className="truncate">
+                Instala <strong>{shop.name}</strong> en tu celular para agendar en 1 toque.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button onClick={handleInstallPwa} className="btn-primary py-1.5 px-3 text-xs">
+                Instalar
+              </button>
+              <button
+                onClick={() => setInstallDismissed(true)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HERO CINEMATOGRAFICO RESPONSIVO (Movil + Escritorio) */}
+      <header className="relative h-64 sm:h-72 lg:h-80 overflow-hidden border-b border-zinc-900">
+        <CinematicBackdrop
+          intervalMs={7000}
+          showIndicators
+          overlayClassName="bg-gradient-to-b from-zinc-950/50 via-zinc-950/65 to-zinc-950"
+        />
+
+        <div className="relative z-10 mx-auto flex h-full max-w-6xl flex-col justify-between px-4 sm:px-6 lg:px-8 py-5">
+          {/* Top bar */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3 py-1 text-xs font-semibold text-zinc-200 backdrop-blur-md">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    wsConnected ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"
+                  }`}
+                />
+                Abierto {shop.open_hour}:00 – {shop.close_hour}:00
+              </span>
+              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/40 px-3 py-1 text-xs text-zinc-300 backdrop-blur-md">
+                <Users className="h-3.5 w-3.5 text-amber-400" />
+                {barbers.length} barbero(s) activos
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {shop.google_maps_url && (
+                <a
+                  href={shop.google_maps_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-black/50 px-3 py-2 text-xs font-semibold text-zinc-200 backdrop-blur-md transition hover:border-amber-400/50 hover:text-white"
+                  title="Cómo llegar"
+                >
+                  <MapPin className="h-4 w-4 text-amber-400" />
+                  <span className="hidden sm:inline">Cómo llegar</span>
+                </a>
+              )}
+              {waBookingHref && (
+                <a
+                  href={waBookingHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300 backdrop-blur-md transition hover:bg-emerald-500/30"
+                  title="Agendar por WhatsApp"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span className="hidden sm:inline">WhatsApp</span>
+                </a>
+              )}
+              <Link
+                to="/login"
+                className="hidden md:inline-flex items-center rounded-xl border border-white/15 bg-black/50 px-3.5 py-2 text-xs font-semibold text-zinc-200 backdrop-blur-md transition hover:border-amber-400/40 hover:text-white"
+              >
+                Acceso Equipo
+              </Link>
+            </div>
+          </div>
+
+          {/* Identidad de la barberia */}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2">
+            <div className="flex items-end gap-4 min-w-0">
+              {shop.logo_url ? (
+                <img
+                  src={shop.logo_url}
+                  alt={shop.name}
+                  className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl object-cover border-2 border-white/20 shadow-xl shrink-0"
+                />
+              ) : (
+                <div
+                  className="flex h-16 w-16 sm:h-20 sm:w-20 shrink-0 items-center justify-center rounded-2xl text-zinc-950 font-bold shadow-xl border border-white/20"
+                  style={{ backgroundColor: accent }}
+                >
+                  <Scissors className="h-8 w-8" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <h1 className="truncate font-display text-3xl sm:text-5xl font-bold uppercase tracking-wide text-white leading-none">
+                  {shop.name}
+                </h1>
+                {shop.address && (
+                  <p className="mt-2 truncate text-xs sm:text-sm text-zinc-300 flex items-center gap-1.5">
+                    <MapPin className="h-4 w-4 shrink-0 text-amber-400" /> {shop.address}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Boton rapido de Fila en escritorio */}
+            <div className="hidden lg:flex items-center gap-3 rounded-2xl border border-white/15 bg-black/55 px-4 py-3 backdrop-blur-xl">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                  Fila en vivo • ~{live_queue.estimated_wait_min} min
+                </p>
+                <p className="text-sm font-bold text-white">
+                  {live_queue.waiting_count === 0
+                    ? "Sin fila ahora"
+                    : `${live_queue.waiting_count} esperando`}
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setQResult(null);
+                  setQueueModal(true);
+                }}
+                className="btn-primary py-2.5 px-4 text-xs"
+                style={{ background: accent, color: "#09090b" }}
+              >
+                <Users className="h-3.5 w-3.5" /> Tomar turno
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-5 relative z-20 space-y-5">
+        {/* Identificacion rapida por numero de WhatsApp (App o WhatsApp) */}
+        <section className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+              {customerProfile?.found ? (
+                <UserCheck className="h-5 w-5 text-emerald-400" />
+              ) : (
+                <Phone className="h-5 w-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              {customerProfile?.found ? (
+                <>
+                  <p className="text-sm font-bold text-white truncate">
+                    ¡Hola de nuevo, {customerProfile.customer_name}!
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    Número reconocido • {customerProfile.loyalty_stamps}/
+                    {customerProfile.target_cuts} sellos • Puedes agendar aquí o por WhatsApp
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm font-bold text-white">¿Ya tienes tu número registrado?</p>
+                  <p className="text-xs text-zinc-400">
+                    Ingresa tu WhatsApp para cargar tus datos, tus citas y agendar en 1 clic.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              type="tel"
+              value={customerPhone}
+              onChange={(e) => setCustomerPhone(e.target.value)}
+              onBlur={() => lookupCustomer(customerPhone)}
+              placeholder="Tu WhatsApp (300...)"
+              className="input-field py-2 text-xs w-44"
+            />
+            <button
+              type="button"
+              onClick={() => lookupCustomer(customerPhone)}
+              disabled={lookingUp}
+              className="btn-secondary py-2 px-3 text-xs"
+            >
+              {lookingUp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Buscar"}
+            </button>
+          </div>
+        </section>
+
+        {/* Proximas citas del cliente reconocido (con boton de cancelar) */}
+        {customerProfile?.upcoming_appointments?.length > 0 && (
+          <section className="card p-4 border-amber-500/30 bg-amber-500/5 space-y-2.5">
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-400">
+              Tus próximas citas en {shop.name}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {customerProfile.upcoming_appointments.map((a) => (
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/90 p-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-white truncate">
+                      {a.service_name} • {a.barber_name}
+                    </p>
+                    <p className="text-zinc-400">
+                      {new Date(a.scheduled_at).toLocaleString("es-CO", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCancelUpcoming(a.id)}
+                    disabled={cancellingId === a.id}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-bold text-red-300 hover:bg-red-500/20 shrink-0"
+                  >
+                    {cancellingId === a.id ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3 w-3" />
+                    )}
+                    Cancelar
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Tarjeta Fila Virtual en Vivo (visible en movil y tablet) */}
+        <section className="glass-card p-4 lg:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      wsConnected ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"
+                    }`}
+                  />
+                  Fila en vivo
+                </span>
+                <span className="text-xs text-zinc-400">
+                  ~{live_queue.estimated_wait_min} min espera
+                </span>
+              </div>
+              <p className="mt-1.5 text-sm font-bold text-white">
+                {live_queue.waiting_count === 0
+                  ? "¡Sin fila ahora! Sillas listas"
+                  : `${live_queue.waiting_count} persona(s) esperando turno`}
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setQResult(null);
+                setQueueModal(true);
+              }}
+              className="btn-primary px-3.5 py-2.5 text-xs shrink-0"
+              style={{ background: accent, color: "#09090b" }}
+            >
+              <Users className="h-3.5 w-3.5" /> Tomar turno
+            </button>
+          </div>
+        </section>
+
+        {/* Navegacion Tabs */}
+        <div className="grid grid-cols-3 sm:inline-grid sm:grid-cols-3 gap-1.5 rounded-2xl bg-zinc-900/90 p-1.5 border border-zinc-800/80">
+          {[
+            { id: "book", label: "Agendar Cita", icon: Calendar },
+            { id: "promos", label: `Promos (${promotions.length})`, icon: Flame },
+            { id: "loyalty", label: "Mis Sellos", icon: Award },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold transition ${
+                  active ? "bg-zinc-800 text-white shadow" : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                <Icon className="h-4 w-4" /> {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* TAB 1: AGENDAR CITA (2 columnas en escritorio, 1 en celular) */}
+        {tab === "book" && (
+          <>
+            {bookingResult ? (
+              <div className="glass-card mx-auto max-w-lg p-7 text-center space-y-4 animate-fade-up">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/15 border border-emerald-500/30">
+                  <CheckCircle2 className="h-9 w-9 text-emerald-400" />
+                </div>
+                <h2 className="font-display text-3xl font-bold uppercase">¡Cita Confirmada!</h2>
+                <p className="text-sm text-zinc-300">
+                  Te esperamos con <strong>{bookingResult.barber_name}</strong> para{" "}
+                  <strong>{bookingResult.service_name}</strong>.
+                </p>
+                <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 text-xs sm:text-sm space-y-2">
+                  <p className="text-zinc-400">
+                    Fecha y hora:{" "}
+                    <span className="text-zinc-100 font-semibold">
+                      {new Date(bookingResult.scheduled_at).toLocaleString("es-CO", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </span>
+                  </p>
+                  <p className="text-zinc-400">
+                    Valor:{" "}
+                    <span className="text-amber-400 font-bold">
+                      {formatCop(bookingResult.price_cop)}
+                    </span>
+                  </p>
+                  <p className="text-zinc-400">
+                    Sellos acumulados:{" "}
+                    <span className="text-zinc-100 font-semibold">
+                      {bookingResult.loyalty_stamps} / {bookingResult.loyalty_target_cuts}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    setBookingResult(null);
+                    setSelectedSlot("");
+                  }}
+                  className="btn-secondary w-full mt-2"
+                >
+                  Agendar otra cita
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleBook}
+                className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start"
+              >
+                {/* COLUMNA IZQUIERDA (7/12): Servicios + Barberos */}
+                <div className="space-y-5 lg:col-span-7">
+                  {/* Paso 1: Servicios con imagenes */}
+                  <div className="card p-4 sm:p-5 space-y-3.5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-bold uppercase tracking-widest text-amber-400">
+                        1. Elige tu servicio
+                      </h2>
+                      <span className="text-xs text-zinc-500">{services.length} disponibles</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {services.map((s) => {
+                        const chosen = selectedService?.id === s.id;
+                        return (
+                          <button
+                            type="button"
+                            key={s.id}
+                            onClick={() => setSelectedService(s)}
+                            className={`group w-full text-left rounded-2xl border p-3 transition flex items-center gap-3 ${
+                              chosen
+                                ? "border-amber-500 bg-amber-500/10 shadow-md shadow-amber-500/10"
+                                : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700"
+                            }`}
+                          >
+                            <img
+                              src={getServiceImage(s)}
+                              alt={s.name}
+                              loading="lazy"
+                              className="h-16 w-16 shrink-0 rounded-xl object-cover border border-white/10"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-sm font-bold text-white truncate">
+                                  {s.name}
+                                </span>
+                                {s.is_combo && (
+                                  <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                                    COMBO
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
+                                {s.duration_min} min {s.description ? `• ${s.description}` : ""}
+                              </p>
+                              <p className="mt-1 text-sm font-extrabold text-amber-400">
+                                {formatCop(s.price_cop)}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Paso 2: Barberos con retrato */}
+                  <div className="card p-4 sm:p-5 space-y-3.5">
+                    <h2 className="text-xs font-bold uppercase tracking-widest text-amber-400">
+                      2. Elige tu barbero
+                    </h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      {barbers.map((b, idx) => {
+                        const chosen = selectedBarber?.id === b.id;
+                        return (
+                          <button
+                            type="button"
+                            key={b.id}
+                            onClick={() => setSelectedBarber(b)}
+                            className={`rounded-2xl border p-3 text-left transition flex items-center gap-3 ${
+                              chosen
+                                ? "border-amber-500 bg-amber-500/10 shadow-md shadow-amber-500/10"
+                                : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700"
+                            }`}
+                          >
+                            <div className="relative shrink-0">
+                              <img
+                                src={getBarberAvatar(b, idx)}
+                                alt={b.name}
+                                loading="lazy"
+                                className="h-12 w-12 rounded-full object-cover border border-white/15"
+                              />
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-zinc-950 ${
+                                  b.is_busy ? "bg-red-500" : "bg-emerald-400"
+                                }`}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-sm text-white truncate">{b.name}</p>
+                              <p
+                                className={`text-[11px] font-semibold ${
+                                  b.is_busy ? "text-red-300" : "text-emerald-300"
+                                }`}
+                              >
+                                {b.is_busy ? "En silla" : "Disponible"}
+                              </p>
+                              {b.specialty && (
+                                <p className="text-[10px] text-zinc-500 truncate">{b.specialty}</p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* COLUMNA DERECHA (5/12 STICKY): Fecha/Hora + Resumen + Confirmar App o WhatsApp */}
+                <div className="space-y-5 lg:col-span-5 lg:sticky lg:top-6">
+                  {/* Paso 3: Fecha y Horario */}
+                  <div className="card p-4 sm:p-5 space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-bold uppercase tracking-widest text-amber-400">
+                        3. Día y hora
+                      </h2>
+                      <input
+                        type="date"
+                        value={targetDate}
+                        min={todayIsoDate()}
+                        onChange={(e) => setTargetDate(e.target.value)}
+                        className="rounded-xl border border-zinc-800 bg-[#111114] px-3 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+
+                    {loadingSlots ? (
+                      <div className="py-6 flex justify-center">
+                        <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
+                      </div>
+                    ) : slots.length === 0 ? (
+                      <p className="text-xs text-zinc-400 py-2">
+                        No hay horarios disponibles para esta fecha (día cerrado o agenda llena).
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-4 gap-2">
+                        {slots.map((slot) => (
+                          <button
+                            type="button"
+                            key={slot}
+                            onClick={() => setSelectedSlot(slot)}
+                            className={`rounded-xl border py-2.5 text-xs font-bold transition ${
+                              selectedSlot === slot
+                                ? "border-amber-400 bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/20"
+                                : "border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-700"
+                            }`}
+                          >
+                            {slot}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Paso 4: Resumen + Datos cliente + Botones App / WhatsApp */}
+                  <div className="glass-card p-4 sm:p-5 space-y-3.5">
+                    <h2 className="text-xs font-bold uppercase tracking-widest text-amber-400">
+                      4. Confirmar (App o WhatsApp)
+                    </h2>
+
+                    {selectedService && selectedBarber && (
+                      <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 text-xs flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-bold text-white truncate">{selectedService.name}</p>
+                          <p className="text-zinc-400 truncate">
+                            Con {selectedBarber.name} • {targetDate}{" "}
+                            {selectedSlot ? `a las ${selectedSlot}` : "(elige hora)"}
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-amber-400 shrink-0">
+                          {formatCop(selectedService.price_cop)}
+                        </span>
+                      </div>
+                    )}
+
+                    <input
+                      type="text"
+                      required
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Tu nombre"
+                      className="input-field"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      onBlur={() => lookupCustomer(customerPhone)}
+                      placeholder="WhatsApp (ej. 3001234567)"
+                      className="input-field"
+                    />
+                    <label className="flex items-center gap-2 text-xs text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={setFavorite}
+                        onChange={(e) => setSetFavorite(e.target.checked)}
+                        className="rounded border-zinc-700 bg-zinc-900 accent-amber-500"
+                      />
+                      Guardar como mi barbero favorito
+                    </label>
+
+                    {bookingError && <p className="text-xs text-red-400">{bookingError}</p>}
+
+                    <div className="space-y-2 pt-1">
+                      <button
+                        type="submit"
+                        disabled={bookingBusy || !selectedSlot}
+                        className="btn-primary w-full py-3.5"
+                        style={{ background: accent, color: "#09090b" }}
+                      >
+                        {bookingBusy ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <>
+                            <Clock className="h-4 w-4" /> Confirmar en la App{" "}
+                            {selectedSlot ? `(${selectedSlot})` : ""}
+                          </>
+                        )}
+                      </button>
+
+                      {waBookingHref && (
+                        <a
+                          href={waBookingHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25"
+                        >
+                          <MessageCircle className="h-4 w-4" /> O pedir cita por WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </form>
+            )}
+          </>
+        )}
+
+        {/* TAB 2: PROMOS */}
+        {tab === "promos" && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {promotions.length === 0 ? (
+              <div className="card p-8 text-center text-sm text-zinc-400 sm:col-span-2 lg:col-span-3">
+                No hay promociones activas en este momento.
+              </div>
+            ) : (
+              promotions.map((p) => (
+                <div
+                  key={p.id}
+                  className="card p-5 border-l-4 border-l-amber-500 bg-gradient-to-br from-amber-500/10 via-zinc-900/80 to-zinc-900/80 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="font-bold text-base text-white">{p.title}</h3>
+                      {p.discount_text && (
+                        <span className="rounded-lg bg-amber-500 px-2.5 py-0.5 text-xs font-extrabold text-zinc-950 shrink-0">
+                          {p.discount_text}
+                        </span>
+                      )}
+                    </div>
+                    {p.description && (
+                      <p className="mt-2 text-xs leading-relaxed text-zinc-300">{p.description}</p>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => setTab("book")}
+                    className="mt-4 btn-secondary w-full py-2 text-xs"
+                  >
+                    Aprovechar y agendar
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: TARJETA VIP DE SELLOS */}
+        {tab === "loyalty" && (
+          <div className="card mx-auto max-w-xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-2xl font-bold uppercase tracking-wide">
+                  Tarjeta VIP de Sellos
+                </h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Completa {shop.loyalty_target_cuts} cortes y recibe tu beneficio en {shop.name}.
+                </p>
+              </div>
+              <Sparkles className="h-6 w-6 text-amber-400" />
+            </div>
+
+            <form onSubmit={handleCheckLoyalty} className="flex gap-2">
+              <input
+                type="tel"
+                required
+                value={loyaltyPhone}
+                onChange={(e) => setLoyaltyPhone(e.target.value)}
+                placeholder="Tu número WhatsApp"
+                className="input-field flex-1"
+              />
+              <button type="submit" disabled={loyaltyLoading} className="btn-primary px-5">
+                {loyaltyLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Ver"}
+              </button>
+            </form>
+
+            {loyaltyData && (
+              <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-br from-zinc-900 via-zinc-950 to-amber-950/30 p-5 space-y-4 shadow-xl">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
+                      Miembro {shop.name}
+                    </p>
+                    <p className="text-base font-bold text-white">
+                      {loyaltyData.found ? loyaltyData.customer_name : "Cliente nuevo"}
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-amber-500/20 px-3 py-1 text-xs font-extrabold text-amber-300">
+                    {loyaltyData.loyalty_stamps} / {loyaltyData.target_cuts}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-2.5">
+                  {Array.from({ length: loyaltyData.target_cuts }).map((_, idx) => {
+                    const mod = loyaltyData.loyalty_stamps % loyaltyData.target_cuts;
+                    const activeCount =
+                      loyaltyData.loyalty_stamps > 0 && mod === 0 ? loyaltyData.target_cuts : mod;
+                    const filled = idx < activeCount;
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex h-12 items-center justify-center rounded-xl border text-sm font-bold transition ${
+                          filled
+                            ? "border-amber-400 bg-amber-500/20 text-amber-300 shadow-inner"
+                            : "border-zinc-800 bg-zinc-950/70 text-zinc-600"
+                        }`}
+                      >
+                        {filled ? "✂️" : idx + 1}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <footer className="pt-6 text-center md:hidden">
+          <Link to="/login" className="text-xs text-zinc-500 hover:text-amber-400 transition">
+            ¿Eres barbero o dueño? Ingresar al panel
+          </Link>
+        </footer>
+      </main>
+
+      {/* Modal Fila Virtual */}
+      {queueModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="glass-card w-full max-w-sm p-6 space-y-4 animate-fade-up">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-xl font-bold uppercase">Turno en Fila Virtual</h3>
+              <button onClick={() => setQueueModal(false)} className="text-zinc-400 hover:text-white">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {qResult ? (
+              <div className="text-center space-y-3 py-2">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/20 border border-amber-500/40 font-display text-3xl font-bold text-amber-400">
+                  #{qResult.position}
+                </div>
+                <p className="text-sm font-bold">¡Turno asignado con {qResult.barber_name}!</p>
+                <p className="text-xs text-zinc-400">
+                  Espera estimada: ~{qResult.estimated_wait_min} minutos. Te avisaremos por WhatsApp.
+                </p>
+                <button onClick={() => setQueueModal(false)} className="btn-primary w-full">
+                  Entendido
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleJoinQueue} className="space-y-3">
+                <input
+                  type="text"
+                  required
+                  value={qName}
+                  onChange={(e) => setQName(e.target.value)}
+                  placeholder="Tu nombre"
+                  className="input-field"
+                />
+                <input
+                  type="tel"
+                  required
+                  value={qPhone}
+                  onChange={(e) => setQPhone(e.target.value)}
+                  placeholder="Tu WhatsApp (ej. 3001234567)"
+                  className="input-field"
+                />
+                <select
+                  value={qBarberId}
+                  onChange={(e) => setQBarberId(e.target.value)}
+                  className="input-field"
+                >
+                  <option value="">Primer barbero disponible</option>
+                  {barbers.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.is_busy ? "En silla" : "Libre"})
+                    </option>
+                  ))}
+                </select>
+                <button type="submit" disabled={qSubmitting} className="btn-primary w-full">
+                  {qSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Confirmar turno"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

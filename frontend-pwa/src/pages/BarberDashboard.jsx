@@ -1,0 +1,499 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  AlertTriangle,
+  Calendar,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Coffee,
+  DollarSign,
+  Loader2,
+  LogOut,
+  Power,
+  Scissors,
+  UserX,
+  X,
+} from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { apiRequest, apiUploadFile } from "../lib/api";
+import { formatCop, formatShortTime, todayIsoDate } from "../lib/format";
+import CinematicBackdrop from "../components/CinematicBackdrop";
+
+export default function BarberDashboard() {
+  const { user, logout } = useAuth();
+  const [targetDate, setTargetDate] = useState(todayIsoDate());
+  const [allShop, setAllShop] = useState(false);
+  const [appointments, setAppointments] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const [isBusy, setIsBusy] = useState(Boolean(user?.is_busy));
+  const [busyLoading, setBusyLoading] = useState(false);
+
+  // Modal cobrar / Mini POS
+  const [closingAppt, setClosingAppt] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState("efectivo");
+  const [tipCop, setTipCop] = useState(0);
+  const [styleNotes, setStyleNotes] = useState("");
+  const [cutPhotoUrl, setCutPhotoUrl] = useState("");
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [closingBusy, setClosingBusy] = useState(false);
+
+  // Modal bloqueo rapido
+  const [blockModal, setBlockModal] = useState(false);
+  const [blockStart, setBlockStart] = useState("12:00");
+  const [blockEnd, setBlockEnd] = useState("13:00");
+  const [blockReason, setBlockReason] = useState("Almuerzo");
+  const [blockBusy, setBlockBusy] = useState(false);
+
+  const loadAgenda = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest(
+        `/api/barber/agenda?target_date=${targetDate}&all_shop=${allShop}`
+      );
+      setAppointments(res.appointments || []);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  }, [targetDate, allShop]);
+
+  useEffect(() => {
+    loadAgenda();
+  }, [loadAgenda]);
+
+  async function toggleBusy() {
+    setBusyLoading(true);
+    try {
+      const next = !isBusy;
+      await apiRequest("/api/barber/busy", {
+        method: "PATCH",
+        body: {
+          is_busy: next,
+          busy_message: next ? "En silla atendiendo, el bot agenda por mí." : null,
+        },
+      });
+      setIsBusy(next);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusyLoading(false);
+    }
+  }
+
+  async function handleComplete(e) {
+    e.preventDefault();
+    if (!closingAppt) return;
+    setClosingBusy(true);
+    try {
+      const res = await apiRequest(`/api/barber/appointments/${closingAppt.id}/complete`, {
+        method: "POST",
+        body: {
+          payment_method: paymentMethod,
+          tip_cop: Number(tipCop || 0),
+          products: [],
+          style_notes: styleNotes.trim() || null,
+          last_cut_photo_url: cutPhotoUrl || null,
+        },
+      });
+      alert(
+        `Corte cobrado: ${formatCop(res.total_cop)}\nTu comisión: ${formatCop(res.barber_commission_cop)}`
+      );
+      setClosingAppt(null);
+      setCutPhotoUrl("");
+      loadAgenda();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setClosingBusy(false);
+    }
+  }
+
+  async function handleNoShow(apptId) {
+    if (!window.confirm("¿Marcar esta cita como plantón (No-Show)?")) return;
+    try {
+      await apiRequest(`/api/barber/appointments/${apptId}/no-show`, { method: "POST" });
+      loadAgenda();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function handleCreateBlock(e) {
+    e.preventDefault();
+    setBlockBusy(true);
+    try {
+      await apiRequest("/api/barber/blocks", {
+        method: "POST",
+        body: {
+          start_at: `${targetDate}T${blockStart}:00`,
+          end_at: `${targetDate}T${blockEnd}:00`,
+          reason: blockReason,
+        },
+      });
+      setBlockModal(false);
+      alert("Franja bloqueada correctamente.");
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-zinc-950 pb-16">
+      <header className="relative overflow-hidden border-b border-zinc-900">
+        <CinematicBackdrop
+          intervalMs={9000}
+          overlayClassName="bg-gradient-to-r from-zinc-950/90 via-zinc-950/80 to-zinc-950/90"
+        />
+        <div className="relative z-10 mx-auto flex max-w-5xl items-center justify-between px-4 sm:px-6 lg:px-8 py-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 shadow-lg shadow-amber-500/20">
+              <Scissors className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="font-display text-xl font-bold uppercase tracking-wide leading-tight text-white">
+                {user?.name}
+              </h1>
+              <p className="text-[11px] font-medium text-amber-400/90">Panel de Barbero • En Vivo</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {user?.role === "owner" && (
+              <Link to="/owner" className="btn-secondary text-xs py-2 px-3">
+                Ir a Dueño
+              </Link>
+            )}
+            <button
+              onClick={logout}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/40 text-zinc-300 backdrop-blur hover:border-red-500/40 hover:text-white"
+              title="Cerrar sesión"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pt-5 space-y-5">
+        {/* Switch grande Modo Ocupado */}
+        <section
+          className={`card p-4 border-2 transition ${
+            isBusy ? "border-red-500/50 bg-red-950/20" : "border-emerald-500/40 bg-emerald-950/15"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Estado en Silla
+              </p>
+              <p className={`text-base font-extrabold mt-0.5 ${isBusy ? "text-red-400" : "text-emerald-400"}`}>
+                {isBusy ? "🔴 EN SILLA (Bot atendiendo)" : "🟢 DISPONIBLE"}
+              </p>
+            </div>
+            <button
+              onClick={toggleBusy}
+              disabled={busyLoading}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
+                isBusy
+                  ? "bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
+                  : "bg-red-500 text-white hover:bg-red-400"
+              }`}
+            >
+              {busyLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
+              {isBusy ? "Marcar Libre" : "Activar Ocupado"}
+            </button>
+          </div>
+        </section>
+
+        {/* Controles de agenda */}
+        <section className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Calendar className="h-4 w-4 text-amber-400" />
+            <input
+              type="date"
+              value={targetDate}
+              onChange={(e) => setTargetDate(e.target.value)}
+              className="rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-100"
+            />
+            {user?.role === "owner" && (
+              <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={allShop}
+                  onChange={(e) => setAllShop(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                Toda la barbería
+              </label>
+            )}
+          </div>
+
+          <button
+            onClick={() => setBlockModal(true)}
+            className="btn-secondary text-xs py-1.5 px-3"
+          >
+            <Coffee className="h-3.5 w-3.5" /> Bloquear hora
+          </button>
+        </section>
+
+        {/* Lista de citas */}
+        {loading ? (
+          <div className="py-12 flex justify-center">
+            <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+          </div>
+        ) : appointments.length === 0 ? (
+          <div className="card p-8 text-center text-sm text-zinc-400">
+            No tienes citas agendadas para esta fecha.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {appointments.map((a) => {
+              const isDone = a.status === "completed";
+              const isNoShow = a.status === "no_show";
+              return (
+                <div key={a.id} className="card p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-0.5 text-xs font-bold text-amber-300">
+                          <Clock className="h-3 w-3" /> {formatShortTime(a.scheduled_at)}
+                        </span>
+                        <span className="text-[11px] uppercase tracking-wider text-zinc-500">
+                          {a.source}
+                        </span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            isDone
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : isNoShow
+                              ? "bg-red-500/15 text-red-400"
+                              : "bg-zinc-800 text-zinc-300"
+                          }`}
+                        >
+                          {a.status}
+                        </span>
+                      </div>
+                      <h3 className="mt-1.5 font-bold text-sm">{a.customer.name}</h3>
+                      <p className="text-xs text-zinc-400">
+                        {a.service?.name || "Servicio"} • {formatCop(a.price_cop)} •{" "}
+                        {a.customer.phone}
+                      </p>
+                    </div>
+
+                    <div className="text-right text-xs">
+                      <span className="text-amber-400 font-semibold">
+                        ⭐ {a.customer.loyalty_stamps} sellos
+                      </span>
+                      {a.customer.no_show_count > 0 && (
+                        <p className="mt-1 flex items-center justify-end gap-1 text-[11px] text-red-400">
+                          <AlertTriangle className="h-3 w-3" /> {a.customer.no_show_count} plantón(es)
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {a.customer.style_notes && (
+                    <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-300">
+                      <span className="text-zinc-500 font-semibold">El mismo de siempre: </span>
+                      {a.customer.style_notes}
+                    </div>
+                  )}
+
+                  {!isDone && !isNoShow && (
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        onClick={() => {
+                          setClosingAppt(a);
+                          setPaymentMethod("efectivo");
+                          setTipCop(0);
+                          setStyleNotes(a.customer.style_notes || "");
+                        }}
+                        className="btn-primary flex-1 py-2 text-xs"
+                      >
+                        <DollarSign className="h-3.5 w-3.5" /> Cobrar y cerrar
+                      </button>
+                      <button
+                        onClick={() => handleNoShow(a.id)}
+                        className="btn-secondary py-2 px-3 text-xs text-red-300 hover:bg-red-950/40"
+                        title="Marcar plantón"
+                      >
+                        <UserX className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      {/* Modal Cobrar Cita + Ficha tecnica */}
+      {closingAppt && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4">
+          <div className="card w-full max-w-sm bg-zinc-900 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">Cobrar — {closingAppt.customer.name}</h3>
+              <button onClick={() => setClosingAppt(null)} className="text-zinc-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleComplete} className="space-y-3">
+              <div className="rounded-xl bg-zinc-950 p-3 text-xs flex justify-between">
+                <span className="text-zinc-400">Servicio ({closingAppt.service?.name})</span>
+                <span className="font-bold text-amber-400">{formatCop(closingAppt.price_cop)}</span>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">Método de pago</label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  className="input-field"
+                >
+                  <option value="efectivo">Efectivo</option>
+                  <option value="nequi">Nequi</option>
+                  <option value="daviplata">Daviplata</option>
+                  <option value="tarjeta">Tarjeta</option>
+                  <option value="transferencia">Transferencia</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">Propina (COP)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={tipCop}
+                  onChange={(e) => setTipCop(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">
+                  Ficha técnica ("El mismo de siempre")
+                </label>
+                <textarea
+                  rows={2}
+                  value={styleNotes}
+                  onChange={(e) => setStyleNotes(e.target.value)}
+                  placeholder="Ej. Fade medio con 0.5, barba perfilada a navaja..."
+                  className="input-field"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">
+                  Foto del corte (opcional, desde cámara o galería)
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="btn-secondary flex-1 py-2 text-xs cursor-pointer">
+                    {uploadingPhoto ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <>
+                        <Camera className="h-4 w-4 text-amber-400" />
+                        {cutPhotoUrl ? "Cambiar foto" : "Subir foto del corte"}
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setUploadingPhoto(true);
+                        try {
+                          const up = await apiUploadFile("/api/barber/upload", file);
+                          setCutPhotoUrl(up.url);
+                        } catch (err) {
+                          alert(err.message);
+                        } finally {
+                          setUploadingPhoto(false);
+                        }
+                      }}
+                    />
+                  </label>
+                  {cutPhotoUrl && (
+                    <img
+                      src={cutPhotoUrl}
+                      alt="Corte"
+                      className="h-10 w-10 rounded-lg object-cover border border-amber-500/40"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <button type="submit" disabled={closingBusy} className="btn-primary w-full">
+                {closingBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" /> Confirmar cobro
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Bloqueo Rapido */}
+      {blockModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4">
+          <div className="card w-full max-w-sm bg-zinc-900 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">Bloqueo rápido ({targetDate})</h3>
+              <button onClick={() => setBlockModal(false)} className="text-zinc-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateBlock} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Desde</label>
+                  <input
+                    type="time"
+                    value={blockStart}
+                    onChange={(e) => setBlockStart(e.target.value)}
+                    className="input-field"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Hasta</label>
+                  <input
+                    type="time"
+                    value={blockEnd}
+                    onChange={(e) => setBlockEnd(e.target.value)}
+                    className="input-field"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">Motivo</label>
+                <input
+                  type="text"
+                  value={blockReason}
+                  onChange={(e) => setBlockReason(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+              <button type="submit" disabled={blockBusy} className="btn-primary w-full">
+                {blockBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Guardar bloqueo"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

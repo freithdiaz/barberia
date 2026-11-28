@@ -1,0 +1,77 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #09090b;
+    color: #f4f4f5;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Evita que el autocompletado de Chrome/Edge pinte los inputs de blanco/azul */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 1000px #111114 inset !important;
+    -webkit-text-fill-color: #f4f4f5 !important;
+    caret-color: #f59e0b !important;
+    transition: background-color 9999s ease-in-out 0s;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-zinc-800/80 bg-zinc-900/75 backdrop-blur-md shadow-lg shadow-black/25;
+  }
+
+  .glass-card {
+    @apply rounded-3xl border border-white/10 bg-zinc-950/75 backdrop-blur-xl shadow-2xl shadow-black/60;
+  }
+
+  .input-field {
+    @apply w-full rounded-xl border border-zinc-800 bg-[#111114] px-4 py-3 text-sm text-zinc-100 placeholder-zinc-500 transition focus:border-amber-500/80 focus:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-amber-500/20;
+  }
+
+  .input-with-icon {
+    @apply w-full rounded-xl border border-zinc-800 bg-[#111114] py-3 pl-11 pr-4 text-sm text-zinc-100 placeholder-zinc-500 transition focus:border-amber-500/80 focus:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-amber-500/20;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 px-5 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-700/80 bg-zinc-900/90 px-4 py-2.5 text-sm font-semibold text-zinc-100 transition hover:border-zinc-600 hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-50;
+  }
+}
+
+@keyframes kenburns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.12) translate3d(-1.5%, -1%, 0);
+  }
+}
+
+.animate-kenburns {
+  animation: kenburns 10s ease-out forwards;
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeUp 0.45s ease-out both;
+}

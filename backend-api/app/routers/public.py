@@ -1,0 +1,612 @@
+from datetime import date, datetime, timedelta
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.security import is_tenant_operational
+from app.models.models import (
+    AnalyticsEvent,
+    Appointment,
+    Customer,
+    Promotion,
+    Service,
+    Tenant,
+    User,
+)
+from app.schemas.schemas import PublicBookingRequest, PublicCancelRequest, VirtualQueueJoinRequest
+from app.services.booking_service import (
+    create_appointment_safe,
+    get_available_slots,
+    normalize_phone_co,
+    upsert_customer,
+)
+from app.services.whatsapp_adapter import wa_provider
+from app.services.ws_manager import ws_manager
+
+router = APIRouter(tags=["Public PWA & Live WebSocket"])
+
+
+async def _get_active_tenant_or_404(db: AsyncSession, slug: str) -> Tenant:
+    tenant = (await db.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Barberia no encontrada")
+    if not is_tenant_operational(tenant):
+        raise HTTPException(
+            status_code=403,
+            detail="Esta barberia se encuentra temporalmente en mantenimiento.",
+        )
+    return tenant
+
+
+async def _send_wa_safe(tenant_slug: str, phone: str, text: str) -> None:
+    try:
+        await wa_provider.send_message(tenant_slug, phone, text)
+    except Exception:
+        # Si la barberia no ha vinculado WhatsApp aun, la cita web sigue siendo exitosa
+        pass
+
+
+@router.get("/api/public/shops")
+async def list_public_shops(
+    q: str = Query(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lista todas las barberias operativas para el buscador desplegable en la landing."""
+    res = await db.execute(select(Tenant).order_by(Tenant.name.asc()))
+    tenants = [t for t in res.scalars().all() if is_tenant_operational(t)]
+    q_clean = q.strip().lower()
+    if q_clean:
+        tenants = [
+            t
+            for t in tenants
+            if q_clean in (t.name or "").lower()
+            or q_clean in (t.slug or "").lower()
+            or q_clean in (t.address or "").lower()
+        ]
+    return {
+        "shops": [
+            {
+                "slug": t.slug,
+                "name": t.name,
+                "address": t.address,
+                "logo_url": t.logo_url,
+                "accent_color": t.accent_color,
+                "whatsapp_phone": t.whatsapp_phone,
+                "wa_status": t.wa_status,
+            }
+            for t in tenants
+        ]
+    }
+
+
+@router.get("/api/public/{slug}")
+async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
+    tenant = await _get_active_tenant_or_404(db, slug)
+
+    # Registrar visita para metricas del Super Admin
+    db.add(AnalyticsEvent(tenant_id=tenant.id, event_type="pageview", source="web"))
+    await db.commit()
+
+    barbers = (
+        await db.execute(
+            select(User).where(
+                User.tenant_id == tenant.id,
+                User.role.in_(["owner", "barber"]),
+                User.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    services = (
+        await db.execute(
+            select(Service).where(Service.tenant_id == tenant.id, Service.is_active.is_(True))
+        )
+    ).scalars().all()
+    promos = (
+        await db.execute(
+            select(Promotion).where(Promotion.tenant_id == tenant.id, Promotion.is_active.is_(True))
+        )
+    ).scalars().all()
+
+    today_start = datetime.combine(date.today(), datetime.min.time())
+    queue_count = (
+        await db.execute(
+            select(func.count(Appointment.id)).where(
+                Appointment.tenant_id == tenant.id,
+                Appointment.status == "in_queue",
+                Appointment.created_at >= today_start,
+            )
+        )
+    ).scalar() or 0
+
+    return {
+        "shop": {
+            "slug": tenant.slug,
+            "name": tenant.name,
+            "logo_url": tenant.logo_url,
+            "accent_color": tenant.accent_color,
+            "address": tenant.address,
+            "whatsapp_phone": tenant.whatsapp_phone,
+            "wa_connected_phone": tenant.wa_connected_phone,
+            "wa_status": tenant.wa_status,
+            "google_maps_url": tenant.google_maps_url,
+            "loyalty_target_cuts": tenant.loyalty_target_cuts,
+            "open_hour": tenant.open_hour,
+            "close_hour": tenant.close_hour,
+            "cancel_min_hours": tenant.cancel_min_hours,
+        },
+        "live_queue": {
+            "waiting_count": int(queue_count),
+            "estimated_wait_min": int(queue_count) * 20,
+        },
+        "barbers": [
+            {
+                "id": b.id,
+                "name": b.name,
+                "avatar_url": b.avatar_url,
+                "specialty": b.specialty,
+                "is_busy": b.is_busy,
+                "busy_message": b.busy_message,
+            }
+            for b in barbers
+        ],
+        "services": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "description": s.description,
+                "price_cop": s.price_cop,
+                "duration_min": s.duration_min,
+                "is_combo": s.is_combo,
+                "image_url": s.image_url,
+            }
+            for s in services
+        ],
+        "promotions": [
+            {
+                "id": p.id,
+                "title": p.title,
+                "description": p.description,
+                "discount_text": p.discount_text,
+            }
+            for p in promos
+        ],
+    }
+
+
+@router.get("/api/public/{slug}/slots")
+async def get_public_slots(
+    slug: str,
+    barber_id: int = Query(...),
+    target_date: date = Query(...),
+    service_id: int | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    tenant = await _get_active_tenant_or_404(db, slug)
+    duration = 30
+    if service_id:
+        srv = (
+            await db.execute(
+                select(Service).where(Service.id == service_id, Service.tenant_id == tenant.id)
+            )
+        ).scalar_one_or_none()
+        if srv:
+            duration = srv.duration_min
+
+    slots = await get_available_slots(db, tenant, barber_id, target_date, duration)
+    return {"date": target_date.isoformat(), "barber_id": barber_id, "slots": slots}
+
+
+@router.post("/api/public/{slug}/bookings", status_code=201)
+async def create_public_booking(
+    slug: str,
+    payload: PublicBookingRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    tenant = await _get_active_tenant_or_404(db, slug)
+    appt, customer, service, barber = await create_appointment_safe(
+        db=db,
+        tenant=tenant,
+        barber_id=payload.barber_id,
+        service_id=payload.service_id,
+        scheduled_at=payload.scheduled_at,
+        customer_name=payload.customer_name,
+        customer_phone=payload.customer_phone,
+        source="web",
+        set_favorite_barber=payload.set_favorite_barber,
+        notes=payload.notes,
+    )
+
+    await ws_manager.broadcast(
+        tenant.slug,
+        "appointment.created",
+        {
+            "appointment_id": appt.id,
+            "barber_id": barber.id,
+            "customer_name": customer.name,
+            "scheduled_at": appt.scheduled_at.isoformat(),
+            "source": "web",
+        },
+    )
+
+    # Confirmacion automatica por WhatsApp si la barberia tiene sesion conectada
+    if tenant.wa_status == "open":
+        msg = (
+            f"✅ *Cita confirmada en {tenant.name}*\n"
+            f"Hola {customer.name}, te esperamos el *{appt.scheduled_at.strftime('%d/%m/%Y %I:%M %p')}*.\n"
+            f"✂️ Servicio: {service.name}\n"
+            f"💈 Barbero: {barber.name}\n"
+            f"📍 {tenant.address or ''}"
+        )
+        background_tasks.add_task(_send_wa_safe, tenant.slug, customer.phone, msg)
+
+    return {
+        "ok": True,
+        "appointment_id": appt.id,
+        "scheduled_at": appt.scheduled_at.isoformat(),
+        "barber_name": barber.name,
+        "service_name": service.name,
+        "price_cop": appt.price_cop,
+        "loyalty_stamps": customer.loyalty_stamps,
+        "loyalty_target_cuts": tenant.loyalty_target_cuts,
+    }
+
+
+@router.post("/api/public/{slug}/queue/join", status_code=201)
+async def join_virtual_queue(
+    slug: str,
+    payload: VirtualQueueJoinRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    tenant = await _get_active_tenant_or_404(db, slug)
+
+    # Elegir barbero solicitado o el primero disponible
+    barber = None
+    if payload.barber_id:
+        barber = (
+            await db.execute(
+                select(User).where(
+                    User.id == payload.barber_id,
+                    User.tenant_id == tenant.id,
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+    if not barber:
+        barber = (
+            await db.execute(
+                select(User)
+                .where(
+                    User.tenant_id == tenant.id,
+                    User.role.in_(["barber", "owner"]),
+                    User.is_active.is_(True),
+                )
+                .order_by(User.is_busy.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if not barber:
+        raise HTTPException(status_code=400, detail="No hay barberos activos hoy")
+
+    customer = await upsert_customer(db, tenant.id, payload.customer_phone, payload.customer_name)
+
+    today_start = datetime.combine(date.today(), datetime.min.time())
+    current_waiting = (
+        await db.execute(
+            select(func.count(Appointment.id)).where(
+                Appointment.tenant_id == tenant.id,
+                Appointment.status == "in_queue",
+                Appointment.created_at >= today_start,
+            )
+        )
+    ).scalar() or 0
+
+    price_cop = 0
+    duration_min = 30
+    if payload.service_id:
+        srv = (
+            await db.execute(
+                select(Service).where(Service.id == payload.service_id, Service.tenant_id == tenant.id)
+            )
+        ).scalar_one_or_none()
+        if srv:
+            price_cop = srv.price_cop
+            duration_min = srv.duration_min
+
+    appt = Appointment(
+        tenant_id=tenant.id,
+        barber_id=barber.id,
+        customer_id=customer.id,
+        service_id=payload.service_id,
+        scheduled_at=datetime.now(),
+        duration_min=duration_min,
+        price_cop=price_cop,
+        source="walkin_queue",
+        status="in_queue",
+    )
+    db.add(appt)
+    await db.commit()
+    await db.refresh(appt)
+
+    position = int(current_waiting) + 1
+    est_wait = position * 20
+
+    await ws_manager.broadcast(
+        tenant.slug,
+        "queue.updated",
+        {"waiting_count": position, "estimated_wait_min": est_wait},
+    )
+
+    if tenant.wa_status == "open":
+        msg = (
+            f"🎟️ *Turno virtual asignado — {tenant.name}*\n"
+            f"Hola {customer.name}, eres el *#{position}* en la fila (espera aprox: {est_wait} min).\n"
+            "Te avisaremos por aqui cuando falte poco para tu silla."
+        )
+        background_tasks.add_task(_send_wa_safe, tenant.slug, customer.phone, msg)
+
+    return {
+        "ok": True,
+        "appointment_id": appt.id,
+        "position": position,
+        "estimated_wait_min": est_wait,
+        "barber_name": barber.name,
+    }
+
+
+@router.get("/api/public/{slug}/loyalty/{phone}")
+async def get_loyalty_card(slug: str, phone: str, db: AsyncSession = Depends(get_db)):
+    tenant = await _get_active_tenant_or_404(db, slug)
+    norm_phone = normalize_phone_co(phone)
+    cust = (
+        await db.execute(
+            select(Customer).where(Customer.tenant_id == tenant.id, Customer.phone == norm_phone)
+        )
+    ).scalar_one_or_none()
+
+    if not cust:
+        return {
+            "found": False,
+            "loyalty_stamps": 0,
+            "target_cuts": tenant.loyalty_target_cuts,
+            "favorite_barber_id": None,
+        }
+    return {
+        "found": True,
+        "customer_name": cust.name,
+        "loyalty_stamps": cust.loyalty_stamps,
+        "target_cuts": tenant.loyalty_target_cuts,
+        "favorite_barber_id": cust.favorite_barber_id,
+    }
+
+
+@router.get("/api/public/{slug}/customer/{phone}")
+async def lookup_customer_profile(slug: str, phone: str, db: AsyncSession = Depends(get_db)):
+    """Reconoce al cliente por numero de WhatsApp para agendar rapido en app o ver sus citas."""
+    tenant = await _get_active_tenant_or_404(db, slug)
+    norm_phone = normalize_phone_co(phone)
+    cust = (
+        await db.execute(
+            select(Customer).where(Customer.tenant_id == tenant.id, Customer.phone == norm_phone)
+        )
+    ).scalar_one_or_none()
+
+    if not cust:
+        return {
+            "found": False,
+            "phone": norm_phone,
+            "customer_name": None,
+            "loyalty_stamps": 0,
+            "target_cuts": tenant.loyalty_target_cuts,
+            "favorite_barber_id": None,
+            "upcoming_appointments": [],
+        }
+
+    appts_res = await db.execute(
+        select(Appointment, User.name.label("barber_name"), Service.name.label("service_name"))
+        .join(User, User.id == Appointment.barber_id)
+        .join(Service, Service.id == Appointment.service_id, isouter=True)
+        .where(
+            Appointment.tenant_id == tenant.id,
+            Appointment.customer_id == cust.id,
+            Appointment.status.in_(["pending", "confirmed"]),
+            Appointment.scheduled_at >= datetime.now(),
+        )
+        .order_by(Appointment.scheduled_at.asc())
+        .limit(5)
+    )
+    upcoming = [
+        {
+            "id": a.id,
+            "scheduled_at": a.scheduled_at.isoformat(),
+            "barber_id": a.barber_id,
+            "barber_name": b_name,
+            "service_name": s_name or "Servicio",
+            "price_cop": a.price_cop,
+            "status": a.status,
+        }
+        for a, b_name, s_name in appts_res.all()
+    ]
+
+    return {
+        "found": True,
+        "phone": cust.phone,
+        "customer_name": cust.name,
+        "loyalty_stamps": cust.loyalty_stamps,
+        "target_cuts": tenant.loyalty_target_cuts,
+        "favorite_barber_id": cust.favorite_barber_id,
+        "upcoming_appointments": upcoming,
+    }
+
+
+@router.post("/api/public/{slug}/bookings/{appointment_id}/cancel")
+async def cancel_public_booking(
+    slug: str,
+    appointment_id: int,
+    payload: PublicCancelRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    tenant = await _get_active_tenant_or_404(db, slug)
+    norm_phone = normalize_phone_co(payload.customer_phone)
+
+    appt = (
+        await db.execute(
+            select(Appointment).where(
+                Appointment.id == appointment_id,
+                Appointment.tenant_id == tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Cita no encontrada")
+
+    cust = (await db.execute(select(Customer).where(Customer.id == appt.customer_id))).scalar_one_or_none()
+    if not cust or cust.phone != norm_phone:
+        raise HTTPException(status_code=403, detail="El numero no coincide con esta cita")
+
+    if appt.status not in ("pending", "confirmed"):
+        raise HTTPException(status_code=400, detail="Esta cita ya no se puede cancelar")
+
+    min_hours = tenant.cancel_min_hours or 0
+    if min_hours > 0 and appt.scheduled_at < datetime.now() + timedelta(hours=min_hours):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Solo puedes cancelar con al menos {min_hours} hora(s) de anticipacion.",
+        )
+
+    appt.status = "cancelled"
+    await db.commit()
+
+    await ws_manager.broadcast(
+        tenant.slug,
+        "appointment.cancelled",
+        {"appointment_id": appt.id, "barber_id": appt.barber_id},
+    )
+
+    if tenant.wa_status == "open":
+        msg = (
+            f"❌ *Cita cancelada en {tenant.name}*\n"
+            f"Tu espacio del *{appt.scheduled_at.strftime('%d/%m/%Y %I:%M %p')}* fue liberado. "
+            "Cuando quieras volver a agendar, escribe *1* o entra a nuestra app."
+        )
+        background_tasks.add_task(_send_wa_safe, tenant.slug, cust.phone, msg)
+
+    return {"ok": True, "cancelled_id": appt.id}
+
+
+@router.get("/api/public/{slug}/tv")
+async def get_tv_board(slug: str, db: AsyncSession = Depends(get_db)):
+    """Datos en vivo para la Pantalla TV del local (/tv/:slug)."""
+    tenant = await _get_active_tenant_or_404(db, slug)
+
+    barbers = (
+        await db.execute(
+            select(User).where(
+                User.tenant_id == tenant.id,
+                User.role.in_(["owner", "barber"]),
+                User.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+
+    today_start = datetime.combine(date.today(), datetime.min.time())
+    queue_rows = (
+        await db.execute(
+            select(Appointment, Customer.name.label("cust_name"), User.name.label("barber_name"))
+            .join(Customer, Customer.id == Appointment.customer_id)
+            .join(User, User.id == Appointment.barber_id)
+            .where(
+                Appointment.tenant_id == tenant.id,
+                Appointment.status == "in_queue",
+                Appointment.created_at >= today_start,
+            )
+            .order_by(Appointment.created_at.asc())
+            .limit(12)
+        )
+    ).all()
+
+    next_appts = (
+        await db.execute(
+            select(Appointment, Customer.name.label("cust_name"), User.name.label("barber_name"))
+            .join(Customer, Customer.id == Appointment.customer_id)
+            .join(User, User.id == Appointment.barber_id)
+            .where(
+                Appointment.tenant_id == tenant.id,
+                Appointment.status.in_(["pending", "confirmed"]),
+                Appointment.scheduled_at >= datetime.now() - timedelta(minutes=15),
+                Appointment.scheduled_at < today_start + timedelta(days=1),
+            )
+            .order_by(Appointment.scheduled_at.asc())
+            .limit(6)
+        )
+    ).all()
+
+    promos = (
+        await db.execute(
+            select(Promotion).where(Promotion.tenant_id == tenant.id, Promotion.is_active.is_(True))
+        )
+    ).scalars().all()
+
+    return {
+        "shop": {
+            "slug": tenant.slug,
+            "name": tenant.name,
+            "logo_url": tenant.logo_url,
+            "accent_color": tenant.accent_color,
+            "address": tenant.address,
+        },
+        "barbers": [
+            {
+                "id": b.id,
+                "name": b.name,
+                "avatar_url": b.avatar_url,
+                "specialty": b.specialty,
+                "is_busy": b.is_busy,
+            }
+            for b in barbers
+        ],
+        "queue": [
+            {
+                "position": idx + 1,
+                "customer_name": c_name.split()[0],
+                "barber_name": b_name,
+            }
+            for idx, (_a, c_name, b_name) in enumerate(queue_rows)
+        ],
+        "upcoming": [
+            {
+                "id": a.id,
+                "time": a.scheduled_at.strftime("%I:%M %p"),
+                "customer_name": c_name.split()[0],
+                "barber_name": b_name,
+            }
+            for a, c_name, b_name in next_appts
+        ],
+        "promotions": [
+            {"id": p.id, "title": p.title, "discount_text": p.discount_text, "description": p.description}
+            for p in promos
+        ],
+    }
+
+
+@router.websocket("/ws/{slug}")
+async def tenant_live_websocket(websocket: WebSocket, slug: str):
+    await ws_manager.connect(slug, websocket)
+    try:
+        while True:
+            # Mantiene conexion viva (ping/pong del cliente PWA)
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        ws_manager.disconnect(slug, websocket)
