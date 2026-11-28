@@ -87,13 +87,13 @@ async def main() -> None:
         asyncio.create_task(run_broadcast_consumer(stop_event), name="broadcasts"),
         asyncio.create_task(
             run_periodic_job(
-                "reminders_2h",
+                "reminders_3h_10m",
                 settings.REMINDER_INTERVAL_SEC,
                 run_reminders_once,
                 stop_event,
                 initial_delay_sec=15,
             ),
-            name="reminders_2h",
+            name="reminders_3h_10m",
         ),
         asyncio.create_task(
             run_periodic_job(

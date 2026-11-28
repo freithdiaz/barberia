@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     DAILY_BROADCAST_LIMIT_PER_TENANT: int = 120
 
     # Intervalos (segundos)
-    REMINDER_INTERVAL_SEC: int = 300       # 5 min
+    REMINDER_INTERVAL_SEC: int = 60        # 1 min (precision para recordatorio de 10 min)
     SURVEY_INTERVAL_SEC: int = 900         # 15 min
     REACTIVATION_INTERVAL_SEC: int = 3600  # 1 hora (solo envia entre 9am y 7pm)
     TRIAL_CHECK_INTERVAL_SEC: int = 21600  # 6 horas

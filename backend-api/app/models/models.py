@@ -80,6 +80,7 @@ class User(Base):
     is_busy: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     busy_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    weekly_schedule_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
@@ -195,6 +196,7 @@ class Appointment(Base):
 
     # Banderas usadas por Parte 3 (Worker)
     reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    reminder_10m_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     survey_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)

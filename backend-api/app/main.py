@@ -53,6 +53,8 @@ async def lifespan(_app: FastAPI):
             "ALTER TABLE tenants ADD COLUMN IF NOT EXISTS longitude DOUBLE NULL",
             "ALTER TABLE customers ADD COLUMN IF NOT EXISTS wa_lid VARCHAR(64) NULL",
             "CREATE INDEX IF NOT EXISTS ix_customers_tenant_wa_lid ON customers (tenant_id, wa_lid)",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS weekly_schedule_json TEXT NULL",
+            "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS reminder_10m_sent TINYINT(1) NOT NULL DEFAULT 0",
         ]
         for stmt in alter_statements:
             try:

@@ -9,6 +9,7 @@ from app.core.security import get_current_user, get_user_tenant, require_roles
 from app.models.models import Appointment, Customer, ScheduleBlock, Service, Tenant, User
 from app.schemas.schemas import (
     BarberBusyToggle,
+    BarberScheduleUpdate,
     CompleteAppointmentRequest,
     ScheduleBlockCreate,
 )
@@ -216,3 +217,89 @@ async def upload_cut_photo(
 ):
     url = await save_image_as_webp(tenant.slug, file, subfolder="cuts")
     return {"ok": True, "url": url}
+
+
+@router.get("/schedule")
+async def get_my_schedule(
+    current_user: User = Depends(get_current_user),
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    """Devuelve el horario semanal del barbero, horario base del local y bloqueos futuros."""
+    now = datetime.now()
+    blocks = (
+        await db.execute(
+            select(ScheduleBlock)
+            .where(
+                ScheduleBlock.tenant_id == tenant.id,
+                ScheduleBlock.barber_id == current_user.id,
+                ScheduleBlock.end_at >= now,
+            )
+            .order_by(ScheduleBlock.start_at.asc())
+            .limit(30)
+        )
+    ).scalars().all()
+
+    return {
+        "barber_id": current_user.id,
+        "weekly_schedule_json": current_user.weekly_schedule_json,
+        "shop_open_hour": tenant.open_hour,
+        "shop_close_hour": tenant.close_hour,
+        "shop_weekly_schedule_json": tenant.weekly_schedule_json,
+        "blocks": [
+            {
+                "id": b.id,
+                "start_at": b.start_at.isoformat(),
+                "end_at": b.end_at.isoformat(),
+                "reason": b.reason,
+            }
+            for b in blocks
+        ],
+    }
+
+
+@router.patch("/schedule")
+async def update_my_schedule(
+    payload: BarberScheduleUpdate,
+    current_user: User = Depends(get_current_user),
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    """Permite al barbero editar sus dias laborales, horarios y descansos."""
+    current_user.weekly_schedule_json = payload.weekly_schedule_json
+    await db.commit()
+    await ws_manager.broadcast(
+        tenant.slug,
+        "barber.schedule_updated",
+        {"barber_id": current_user.id, "barber_name": current_user.name},
+    )
+    return {
+        "ok": True,
+        "barber_id": current_user.id,
+        "weekly_schedule_json": current_user.weekly_schedule_json,
+    }
+
+
+@router.delete("/blocks/{block_id}")
+async def delete_quick_block(
+    block_id: int,
+    current_user: User = Depends(get_current_user),
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    block = (
+        await db.execute(
+            select(ScheduleBlock).where(
+                ScheduleBlock.id == block_id,
+                ScheduleBlock.tenant_id == tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not block:
+        raise HTTPException(status_code=404, detail="Bloqueo no encontrado")
+    if current_user.role != "owner" and block.barber_id != current_user.id:
+        raise HTTPException(status_code=403, detail="No autorizado")
+
+    await db.delete(block)
+    await db.commit()
+    return {"ok": True, "deleted_id": block_id}

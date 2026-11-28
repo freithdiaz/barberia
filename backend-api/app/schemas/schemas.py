@@ -35,6 +35,7 @@ class UserOut(BaseModel):
     is_busy: bool
     busy_message: str | None = None
     is_active: bool
+    weekly_schedule_json: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -135,6 +136,11 @@ class BarberUpdate(BaseModel):
     specialty: str | None = None
     commission_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     is_active: bool | None = None
+    weekly_schedule_json: str | None = None
+
+
+class BarberScheduleUpdate(BaseModel):
+    weekly_schedule_json: str | None = None
 
 
 class BarberBusyToggle(BaseModel):

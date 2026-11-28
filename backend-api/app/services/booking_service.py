@@ -57,6 +57,89 @@ async def upsert_customer(
     return customer
 
 
+def _parse_hhmm(value, default_hour: int) -> tuple[int, int]:
+    """Convierte '08:30' o entero 8 en (hora, minuto) validados."""
+    if value is None or value == "":
+        return (default_hour, 0)
+    if isinstance(value, (int, float)):
+        h = max(0, min(23, int(value)))
+        return (h, 0)
+    raw = str(value).strip()
+    if ":" in raw:
+        parts = raw.split(":", 1)
+        try:
+            h = max(0, min(23, int(parts[0])))
+            m = max(0, min(59, int(parts[1])))
+            return (h, m)
+        except ValueError:
+            return (default_hour, 0)
+    try:
+        h = max(0, min(23, int(raw)))
+        return (h, 0)
+    except ValueError:
+        return (default_hour, 0)
+
+
+def _resolve_barber_day_window(
+    tenant: Tenant,
+    barber: User | None,
+    target_date: date,
+) -> tuple[datetime, datetime, tuple[datetime, datetime] | None] | None:
+    """Combina el horario de la barberia con el horario propio del barbero para target_date."""
+    shop_open_h, shop_open_m = tenant.open_hour, 0
+    shop_close_h, shop_close_m = tenant.close_hour, 0
+    weekday_key = str(target_date.weekday())
+
+    if tenant.weekly_schedule_json:
+        try:
+            sched = json.loads(tenant.weekly_schedule_json)
+            day_cfg = sched.get(weekday_key)
+            if isinstance(day_cfg, dict):
+                if day_cfg.get("closed"):
+                    return None
+                shop_open_h, shop_open_m = _parse_hhmm(day_cfg.get("open"), shop_open_h)
+                shop_close_h, shop_close_m = _parse_hhmm(day_cfg.get("close"), shop_close_h)
+        except Exception:
+            pass
+
+    day_start = datetime(target_date.year, target_date.month, target_date.day, shop_open_h, shop_open_m)
+    day_end = datetime(target_date.year, target_date.month, target_date.day, shop_close_h, shop_close_m)
+    if day_end <= day_start:
+        return None
+
+    break_range: tuple[datetime, datetime] | None = None
+
+    if barber and barber.weekly_schedule_json:
+        try:
+            b_sched = json.loads(barber.weekly_schedule_json)
+            b_cfg = b_sched.get(weekday_key)
+            if isinstance(b_cfg, dict):
+                if b_cfg.get("working") is False or b_cfg.get("closed") is True:
+                    return None
+                b_open_h, b_open_m = _parse_hhmm(b_cfg.get("open"), shop_open_h)
+                b_close_h, b_close_m = _parse_hhmm(b_cfg.get("close"), shop_close_h)
+                b_start = datetime(target_date.year, target_date.month, target_date.day, b_open_h, b_open_m)
+                b_end = datetime(target_date.year, target_date.month, target_date.day, b_close_h, b_close_m)
+
+                # Interseccion con el horario de apertura de la barberia
+                day_start = max(day_start, b_start)
+                day_end = min(day_end, b_end)
+                if day_end <= day_start:
+                    return None
+
+                if b_cfg.get("break_start") and b_cfg.get("break_end"):
+                    br_sh, br_sm = _parse_hhmm(b_cfg.get("break_start"), 12)
+                    br_eh, br_em = _parse_hhmm(b_cfg.get("break_end"), 13)
+                    br_start = datetime(target_date.year, target_date.month, target_date.day, br_sh, br_sm)
+                    br_end = datetime(target_date.year, target_date.month, target_date.day, br_eh, br_em)
+                    if br_end > br_start:
+                        break_range = (br_start, br_end)
+        except Exception:
+            pass
+
+    return day_start, day_end, break_range
+
+
 async def get_available_slots(
     db: AsyncSession,
     tenant: Tenant,
@@ -64,26 +147,23 @@ async def get_available_slots(
     target_date: date,
     duration_min: int = 30,
 ) -> list[str]:
-    """Calcula franjas libres HH:MM respetando horario semanal, citas activas y bloqueos rapidos."""
-    open_h = tenant.open_hour
-    close_h = tenant.close_hour
-    if tenant.weekly_schedule_json:
-        try:
-            sched = json.loads(tenant.weekly_schedule_json)
-            day_cfg = sched.get(str(target_date.weekday()))
-            if isinstance(day_cfg, dict):
-                if day_cfg.get("closed"):
-                    return []
-                open_h = int(day_cfg.get("open", open_h))
-                close_h = int(day_cfg.get("close", close_h))
-        except Exception:
-            pass
-
-    if close_h <= open_h:
+    """Calcula franjas libres HH:MM respetando horario de la barberia, del barbero, descanso, citas y bloqueos."""
+    barber = (
+        await db.execute(
+            select(User).where(
+                User.id == barber_id,
+                User.tenant_id == tenant.id,
+                User.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if not barber:
         return []
 
-    day_start = datetime(target_date.year, target_date.month, target_date.day, open_h, 0)
-    day_end = datetime(target_date.year, target_date.month, target_date.day, close_h, 0)
+    window = _resolve_barber_day_window(tenant, barber, target_date)
+    if not window:
+        return []
+    day_start, day_end, break_range = window
 
     # Citas existentes que ocupan agenda
     appt_res = await db.execute(
@@ -109,6 +189,8 @@ async def get_available_slots(
     blocks = block_res.scalars().all()
 
     busy_ranges: list[tuple[datetime, datetime]] = []
+    if break_range:
+        busy_ranges.append(break_range)
     for a in appts:
         busy_ranges.append((a.scheduled_at, a.scheduled_at + timedelta(minutes=a.duration_min)))
     for b in blocks:
@@ -173,6 +255,25 @@ async def create_appointment_safe(
 
     sched_naive = scheduled_at.replace(tzinfo=None)
     end_naive = sched_naive + timedelta(minutes=service.duration_min)
+
+    # Validar horario laboral del barbero y de la barberia
+    window = _resolve_barber_day_window(tenant, barber, sched_naive.date())
+    if not window:
+        raise HTTPException(
+            status_code=409,
+            detail="El barbero no tiene atención programada ese día. Elige otra fecha o barbero.",
+        )
+    day_start, day_end, break_range = window
+    if sched_naive < day_start or end_naive > day_end:
+        raise HTTPException(
+            status_code=409,
+            detail="Ese horario está fuera de la jornada laboral del barbero.",
+        )
+    if break_range and sched_naive < break_range[1] and end_naive > break_range[0]:
+        raise HTTPException(
+            status_code=409,
+            detail="Ese horario coincide con el descanso/almuerzo del barbero.",
+        )
 
     # Verificar choque con otra cita
     conflict_res = await db.execute(
