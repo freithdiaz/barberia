@@ -199,6 +199,20 @@ export class SessionManager {
     sessionState.sock = sock;
     sock.ev.on('creds.update', saveCreds);
 
+    // Captura el mapeo @lid -> numero real cuando WhatsApp sincroniza contactos
+    const saveLidMap = async (contacts = []) => {
+      for (const c of contacts) {
+        if (c?.lid && c?.id && c.id.endsWith('@s.whatsapp.net')) {
+          const pn = c.id.replace('@s.whatsapp.net', '');
+          await this.redis
+            .set(`wa:lid:${tenantId}:${c.lid}`, pn, 'EX', 60 * 60 * 24 * 30)
+            .catch(() => {});
+        }
+      }
+    };
+    sock.ev.on('contacts.upsert', saveLidMap);
+    sock.ev.on('contacts.update', saveLidMap);
+
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
       if (qr) {
         sessionState.status = 'qr_ready';
@@ -328,15 +342,24 @@ export class SessionManager {
 
         if (!text.trim()) continue;
 
-        // Soporte LID de WhatsApp: si remoteJid es @lid, prioriza remoteJidAlt para el numero real
+        // Soporte LID de WhatsApp: si remoteJid es @lid, prioriza remoteJidAlt o el mapeo en Redis
         const altJid = msg.key.remoteJidAlt;
         const preferredJid =
           remoteJid.endsWith('@lid') && altJid && altJid.endsWith('@s.whatsapp.net')
             ? altJid
             : remoteJid;
-        const fromValue = preferredJid.endsWith('@s.whatsapp.net')
+        let fromValue = preferredJid.endsWith('@s.whatsapp.net')
           ? preferredJid.replace('@s.whatsapp.net', '')
           : preferredJid;
+
+        if (fromValue.endsWith('@lid')) {
+          const mappedPhone = await this.redis
+            .get(`wa:lid:${tenantId}:${fromValue}`)
+            .catch(() => null);
+          if (mappedPhone) {
+            fromValue = mappedPhone;
+          }
+        }
 
         console.log(
           `[MSG IN] tenant=${tenantId} from=${fromValue} remoteJid=${remoteJid} text="${text.trim().slice(0, 60)}"`
