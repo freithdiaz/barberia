@@ -16,6 +16,44 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const VERSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
 const WEBHOOK_RETRIES = 2;
 
+/**
+ * Cache en memoria con TTL compatible con la interfaz CacheStore de Baileys
+ * (msgRetryCounterCache y userDevicesCache) para manejar reintentos Signal.
+ */
+class TtlCacheStore {
+  constructor(ttlMs = 10 * 60 * 1000, maxSize = 2000) {
+    this.ttlMs = ttlMs;
+    this.maxSize = maxSize;
+    this.store = new Map();
+  }
+
+  get(key) {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key, value) {
+    if (this.store.size >= this.maxSize && !this.store.has(key)) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) this.store.delete(oldestKey);
+    }
+    this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+
+  del(key) {
+    this.store.delete(key);
+  }
+
+  flushAll() {
+    this.store.clear();
+  }
+}
+
 export class SessionManager {
   constructor(redis, webhookUrl, internalApiKey, { createSocket = makeWASocket, schedule = setTimeout } = {}) {
     this.redis = redis;
@@ -140,9 +178,17 @@ export class SessionManager {
       reconnectAttempts: 0,
       reconnectTimer: null,
       sentMessages: new Map(),
+      msgRetryCounterCache: new TtlCacheStore(10 * 60 * 1000, 2000),
+      userDevicesCache: new TtlCacheStore(5 * 60 * 1000, 1000),
     };
     if (!sessionState.sentMessages) {
       sessionState.sentMessages = new Map();
+    }
+    if (!sessionState.msgRetryCounterCache) {
+      sessionState.msgRetryCounterCache = new TtlCacheStore(10 * 60 * 1000, 2000);
+    }
+    if (!sessionState.userDevicesCache) {
+      sessionState.userDevicesCache = new TtlCacheStore(5 * 60 * 1000, 1000);
     }
 
     if (forceRestart && resetAttempts) {
@@ -172,21 +218,28 @@ export class SessionManager {
       connectTimeoutMs: 30_000,
       defaultQueryTimeoutMs: 60_000,
       keepAliveIntervalMs: 25_000,
-      retryRequestDelayMs: 2_000,
+      retryRequestDelayMs: 500,
+      msgRetryCounterCache: sessionState.msgRetryCounterCache,
+      userDevicesCache: sessionState.userDevicesCache,
       getMessage: async (key) => {
         const msgId = key?.id;
         if (!msgId) return undefined;
         const cached = sessionState.sentMessages.get(msgId);
-        if (cached) return cached;
+        if (cached) {
+          console.log(`[RETRY GET_MSG] tenant=${tenantId} id=${msgId} hit=mem`);
+          return proto.Message.fromObject(cached);
+        }
         try {
           const raw = await this.redis.get(`wa:sent:${tenantId}:${msgId}`);
           if (raw) {
+            console.log(`[RETRY GET_MSG] tenant=${tenantId} id=${msgId} hit=redis`);
             const parsed = JSON.parse(raw, BufferJSON.reviver);
             return proto.Message.fromObject(parsed);
           }
         } catch {
           // Ignorar errores de cache
         }
+        console.warn(`[RETRY GET_MSG] tenant=${tenantId} id=${msgId} hit=miss`);
         return undefined;
       },
       shouldIgnoreJid: (jid) =>
@@ -440,7 +493,7 @@ export class SessionManager {
           s.sentMessages.delete(oldestKey);
         }
       }
-      this.redis
+      await this.redis
         .set(
           `wa:sent:${tenantId}:${msgId}`,
           JSON.stringify(sent.message, BufferJSON.replacer),
