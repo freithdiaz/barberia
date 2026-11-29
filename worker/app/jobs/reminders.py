@@ -56,6 +56,7 @@ async def run_reminders_once() -> int:
                     t.address AS tenant_address,
                     c.name AS customer_name,
                     c.phone AS customer_phone,
+                    c.wa_lid AS customer_wa_lid,
                     u.name AS barber_name,
                     s.name AS service_name
                 FROM appointments a
@@ -88,7 +89,8 @@ async def run_reminders_once() -> int:
                 "Responde *CONFIRMO* para asegurar tu silla, o escribe *5* si necesitas cancelar o reagendar a tiempo."
             )
             try:
-                await wa_client.send_message(r["tenant_slug"], r["customer_phone"], msg)
+                target = r["customer_wa_lid"] or r["customer_phone"]
+                await wa_client.send_message(r["tenant_slug"], target, msg)
                 await db.execute(
                     text("UPDATE appointments SET reminder_sent = 1 WHERE id = :id"),
                     {"id": r["appointment_id"]},
@@ -125,6 +127,7 @@ async def run_reminders_once() -> int:
                     t.address AS tenant_address,
                     c.name AS customer_name,
                     c.phone AS customer_phone,
+                    c.wa_lid AS customer_wa_lid,
                     u.name AS barber_name,
                     s.name AS service_name
                 FROM appointments a
@@ -157,7 +160,8 @@ async def run_reminders_once() -> int:
                 "¡Ya casi te toca silla!"
             )
             try:
-                await wa_client.send_message(r["tenant_slug"], r["customer_phone"], msg)
+                target = r["customer_wa_lid"] or r["customer_phone"]
+                await wa_client.send_message(r["tenant_slug"], target, msg)
                 await db.execute(
                     text("UPDATE appointments SET reminder_10m_sent = 1 WHERE id = :id"),
                     {"id": r["appointment_id"]},

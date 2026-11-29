@@ -252,13 +252,16 @@ export class SessionManager {
     sessionState.sock = sock;
     sock.ev.on('creds.update', saveCreds);
 
-    // Captura el mapeo @lid -> numero real cuando WhatsApp sincroniza contactos
+    // Captura el mapeo bidireccional @lid <-> numero real cuando WhatsApp sincroniza contactos
     const saveLidMap = async (contacts = []) => {
       for (const c of contacts) {
         if (c?.lid && c?.id && c.id.endsWith('@s.whatsapp.net')) {
           const pn = c.id.replace('@s.whatsapp.net', '');
           await this.redis
             .set(`wa:lid:${tenantId}:${c.lid}`, pn, 'EX', 60 * 60 * 24 * 30)
+            .catch(() => {});
+          await this.redis
+            .set(`wa:pn2lid:${tenantId}:${pn}`, c.lid, 'EX', 60 * 60 * 24 * 30)
             .catch(() => {});
         }
       }
@@ -412,6 +415,14 @@ export class SessionManager {
           if (mappedPhone) {
             fromValue = mappedPhone;
           }
+        } else if (remoteJid.endsWith('@lid') && /^\d+$/.test(fromValue)) {
+          // WhatsApp entrego remoteJid (@lid) + remoteJidAlt (telefono): guardar mapeo inverso
+          await this.redis
+            .set(`wa:pn2lid:${tenantId}:${fromValue}`, remoteJid, 'EX', 60 * 60 * 24 * 30)
+            .catch(() => {});
+          await this.redis
+            .set(`wa:lid:${tenantId}:${remoteJid}`, fromValue, 'EX', 60 * 60 * 24 * 30)
+            .catch(() => {});
         }
 
         console.log(
@@ -466,7 +477,17 @@ export class SessionManager {
       throw new Error(`La sesion de "${tenantId}" no esta conectada.`);
     }
 
-    const jid = this.formatJid(to);
+    let jid = this.formatJid(to);
+
+    // Si el numero tiene un @lid verificado por WhatsApp, enviar al @lid evita
+    // desincronizacion de sesiones Signal ("Esperando mensaje") en el celular
+    if (jid.endsWith('@s.whatsapp.net')) {
+      const pn = jid.replace('@s.whatsapp.net', '');
+      const knownLid = await this.redis.get(`wa:pn2lid:${tenantId}:${pn}`).catch(() => null);
+      if (knownLid && knownLid.endsWith('@lid')) {
+        jid = knownLid;
+      }
+    }
 
     if (simulateTyping) {
       await s.sock.presenceSubscribe(jid).catch(() => {});

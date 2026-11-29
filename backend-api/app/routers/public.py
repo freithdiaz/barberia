@@ -368,7 +368,8 @@ async def create_public_booking(
             f"💈 Barbero: {barber.name}\n"
             f"📍 {tenant.address or ''}"
         )
-        background_tasks.add_task(_send_wa_safe, tenant.slug, customer.phone, msg)
+        wa_target = customer.wa_lid or customer.phone
+        background_tasks.add_task(_send_wa_safe, tenant.slug, wa_target, msg)
 
     return {
         "ok": True,
@@ -622,7 +623,8 @@ async def cancel_public_booking(
             f"Tu espacio del *{appt.scheduled_at.strftime('%d/%m/%Y %I:%M %p')}* fue liberado. "
             "Cuando quieras volver a agendar, escribe *1* o entra a nuestra app."
         )
-        background_tasks.add_task(_send_wa_safe, tenant.slug, cust.phone, msg)
+        wa_target = cust.wa_lid or cust.phone
+        background_tasks.add_task(_send_wa_safe, tenant.slug, wa_target, msg)
 
     return {"ok": True, "cancelled_id": appt.id}
 
