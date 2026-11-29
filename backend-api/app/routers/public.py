@@ -19,6 +19,7 @@ from app.models.models import (
     AnalyticsEvent,
     Appointment,
     Customer,
+    HaircutStyle,
     Promotion,
     Service,
     Tenant,
@@ -209,6 +210,13 @@ async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
             select(Service).where(Service.tenant_id == tenant.id, Service.is_active.is_(True))
         )
     ).scalars().all()
+    styles = (
+        await db.execute(
+            select(HaircutStyle)
+            .where(HaircutStyle.tenant_id == tenant.id, HaircutStyle.is_active.is_(True))
+            .order_by(HaircutStyle.id.asc())
+        )
+    ).scalars().all()
     promos = (
         await db.execute(
             select(Promotion).where(Promotion.tenant_id == tenant.id, Promotion.is_active.is_(True))
@@ -270,6 +278,16 @@ async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
                 "image_url": s.image_url,
             }
             for s in services
+        ],
+        "styles": [
+            {
+                "id": st.id,
+                "service_id": st.service_id,
+                "name": st.name,
+                "description": st.description,
+                "image_url": st.image_url,
+            }
+            for st in styles
         ],
         "promotions": [
             {
@@ -341,10 +359,12 @@ async def create_public_booking(
 
     # Confirmacion automatica por WhatsApp si la barberia tiene sesion conectada
     if tenant.wa_status == "open":
+        style_line = f"💇 {appt.notes}\n" if appt.notes else ""
         msg = (
             f"✅ *Cita confirmada en {tenant.name}*\n"
             f"Hola {customer.name}, te esperamos el *{appt.scheduled_at.strftime('%d/%m/%Y %I:%M %p')}*.\n"
             f"✂️ Servicio: {service.name}\n"
+            f"{style_line}"
             f"💈 Barbero: {barber.name}\n"
             f"📍 {tenant.address or ''}"
         )
@@ -356,6 +376,7 @@ async def create_public_booking(
         "scheduled_at": appt.scheduled_at.isoformat(),
         "barber_name": barber.name,
         "service_name": service.name,
+        "notes": appt.notes,
         "price_cop": appt.price_cop,
         "loyalty_stamps": customer.loyalty_stamps,
         "loyalty_target_cuts": tenant.loyalty_target_cuts,

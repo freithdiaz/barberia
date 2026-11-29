@@ -478,6 +478,12 @@ export default function BarberDashboard() {
                         </div>
                       </div>
 
+                      {a.notes && (
+                        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200 font-medium">
+                          💇 {a.notes}
+                        </div>
+                      )}
+
                       {a.customer.style_notes && (
                         <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-300">
                           <span className="text-zinc-500 font-semibold">El mismo de siempre: </span>

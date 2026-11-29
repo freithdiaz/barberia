@@ -181,6 +181,32 @@ class ServiceOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class HaircutStyleCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    description: str | None = None
+    service_id: int | None = None
+    image_url: str | None = None
+
+
+class HaircutStyleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = None
+    service_id: int | None = None
+    image_url: str | None = None
+    is_active: bool | None = None
+
+
+class HaircutStyleOut(BaseModel):
+    id: int
+    service_id: int | None = None
+    name: str
+    description: str | None = None
+    image_url: str | None = None
+    is_active: bool
+
+    model_config = {"from_attributes": True}
+
+
 class ProductCreate(BaseModel):
     name: str
     price_cop: int = Field(..., ge=0)

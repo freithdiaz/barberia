@@ -17,6 +17,7 @@ from app.models.models import (
     Appointment,
     Customer,
     Expense,
+    HaircutStyle,
     Product,
     Promotion,
     Service,
@@ -30,6 +31,9 @@ from app.schemas.schemas import (
     BroadcastRequest,
     ExpenseCreate,
     ExpenseOut,
+    HaircutStyleCreate,
+    HaircutStyleOut,
+    HaircutStyleUpdate,
     ProductCreate,
     ProductOut,
     ProductUpdate,
@@ -237,6 +241,92 @@ async def delete_service(
     await db.delete(srv)
     await db.commit()
     return {"ok": True, "deleted_id": service_id}
+
+
+# --- Catalogo de Cortes / Estilos (Sub-menu por servicio) ---
+@router.get("/styles", response_model=list[HaircutStyleOut])
+async def list_styles(
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(HaircutStyle)
+        .where(HaircutStyle.tenant_id == tenant.id)
+        .order_by(HaircutStyle.id.desc())
+    )
+    return [HaircutStyleOut.model_validate(s) for s in res.scalars().all()]
+
+
+@router.post("/styles", response_model=HaircutStyleOut, status_code=201)
+async def create_style(
+    payload: HaircutStyleCreate,
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    if payload.service_id is not None:
+        srv = (
+            await db.execute(
+                select(Service).where(Service.id == payload.service_id, Service.tenant_id == tenant.id)
+            )
+        ).scalar_one_or_none()
+        if not srv:
+            raise HTTPException(status_code=404, detail="Servicio asociado no encontrado")
+
+    style = HaircutStyle(tenant_id=tenant.id, **payload.model_dump())
+    db.add(style)
+    await db.commit()
+    await db.refresh(style)
+    return HaircutStyleOut.model_validate(style)
+
+
+@router.patch("/styles/{style_id}", response_model=HaircutStyleOut)
+async def update_style(
+    style_id: int,
+    payload: HaircutStyleUpdate,
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    style = (
+        await db.execute(
+            select(HaircutStyle).where(HaircutStyle.id == style_id, HaircutStyle.tenant_id == tenant.id)
+        )
+    ).scalar_one_or_none()
+    if not style:
+        raise HTTPException(status_code=404, detail="Estilo de corte no encontrado")
+
+    data = payload.model_dump(exclude_unset=True)
+    if "service_id" in data and data["service_id"] is not None:
+        srv = (
+            await db.execute(
+                select(Service).where(Service.id == data["service_id"], Service.tenant_id == tenant.id)
+            )
+        ).scalar_one_or_none()
+        if not srv:
+            raise HTTPException(status_code=404, detail="Servicio asociado no encontrado")
+
+    for field, value in data.items():
+        setattr(style, field, value)
+    await db.commit()
+    await db.refresh(style)
+    return HaircutStyleOut.model_validate(style)
+
+
+@router.delete("/styles/{style_id}")
+async def delete_style(
+    style_id: int,
+    tenant: Tenant = Depends(get_user_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    style = (
+        await db.execute(
+            select(HaircutStyle).where(HaircutStyle.id == style_id, HaircutStyle.tenant_id == tenant.id)
+        )
+    ).scalar_one_or_none()
+    if not style:
+        raise HTTPException(status_code=404, detail="Estilo de corte no encontrado")
+    await db.delete(style)
+    await db.commit()
+    return {"ok": True, "deleted_id": style_id}
 
 
 # --- Productos (Mini POS) ---

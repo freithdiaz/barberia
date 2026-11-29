@@ -28,6 +28,7 @@ import {
   Users,
   Wallet,
   X,
+  ZoomIn,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { apiRequest, apiUploadFile } from "../lib/api";
@@ -48,6 +49,12 @@ const EMPTY_SERVICE = {
   price_cop: 25000,
   duration_min: 30,
   is_combo: false,
+  image_url: "",
+};
+const EMPTY_STYLE = {
+  name: "",
+  description: "",
+  service_id: "",
   image_url: "",
 };
 const EMPTY_PRODUCT = { name: "", price_cop: 18000, stock: 10 };
@@ -80,6 +87,7 @@ export default function OwnerDashboard() {
   const [shop, setShop] = useState(null);
   const [barbers, setBarbers] = useState([]);
   const [services, setServices] = useState([]);
+  const [styles, setStyles] = useState([]);
   const [products, setProducts] = useState([]);
   const [promotions, setPromotions] = useState([]);
   const [commissions, setCommissions] = useState([]);
@@ -115,6 +123,11 @@ export default function OwnerDashboard() {
   const [editingServiceId, setEditingServiceId] = useState(null);
   const [uploadingServiceImg, setUploadingServiceImg] = useState(false);
 
+  const [newStyle, setNewStyle] = useState(EMPTY_STYLE);
+  const [editingStyleId, setEditingStyleId] = useState(null);
+  const [uploadingStyleImg, setUploadingStyleImg] = useState(false);
+  const [previewPhoto, setPreviewPhoto] = useState(null);
+
   const [newProduct, setNewProduct] = useState(EMPTY_PRODUCT);
   const [editingProductId, setEditingProductId] = useState(null);
 
@@ -147,10 +160,11 @@ export default function OwnerDashboard() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, b, srv, prd, prm, rep, hm] = await Promise.all([
+      const [s, b, srv, st, prd, prm, rep, hm] = await Promise.all([
         apiRequest("/api/owner/shop"),
         apiRequest("/api/owner/barbers"),
         apiRequest("/api/owner/services"),
+        apiRequest("/api/owner/styles"),
         apiRequest("/api/owner/products"),
         apiRequest("/api/owner/promotions"),
         apiRequest("/api/owner/reports/commissions"),
@@ -159,6 +173,7 @@ export default function OwnerDashboard() {
       setShop(s);
       setBarbers(b);
       setServices(srv);
+      setStyles(st || []);
       setProducts(prd);
       setPromotions(prm);
       setCommissions(rep.commissions || []);
@@ -382,6 +397,46 @@ export default function OwnerDashboard() {
       if (editingServiceId === srv.id) {
         setEditingServiceId(null);
         setNewService(EMPTY_SERVICE);
+      }
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  // --- CRUD ESTILOS DE CORTE (SUB-MENU) ---
+  async function handleSubmitStyle(e) {
+    e.preventDefault();
+    try {
+      const payload = {
+        name: newStyle.name,
+        description: newStyle.description || null,
+        service_id: newStyle.service_id ? Number(newStyle.service_id) : null,
+        image_url: newStyle.image_url || null,
+      };
+      if (editingStyleId) {
+        await apiRequest(`/api/owner/styles/${editingStyleId}`, {
+          method: "PATCH",
+          body: payload,
+        });
+      } else {
+        await apiRequest("/api/owner/styles", { method: "POST", body: payload });
+      }
+      setEditingStyleId(null);
+      setNewStyle(EMPTY_STYLE);
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function handleDeleteStyle(style) {
+    if (!window.confirm(`¿Eliminar el corte "${style.name}"?`)) return;
+    try {
+      await apiRequest(`/api/owner/styles/${style.id}`, { method: "DELETE" });
+      if (editingStyleId === style.id) {
+        setEditingStyleId(null);
+        setNewStyle(EMPTY_STYLE);
       }
       loadAll();
     } catch (err) {
@@ -844,6 +899,196 @@ export default function OwnerDashboard() {
                       ) : (
                         <>
                           <Plus className="h-4 w-4" /> Agregar Servicio
+                        </>
+                      )}
+                    </button>
+                  </form>
+                </section>
+
+                {/* ESTILOS DE CORTE (SUB-MENU CON FOTOS) */}
+                <section className="card p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="font-bold text-base">Estilos de Corte ({styles.length})</h2>
+                      <p className="text-[11px] text-zinc-400">
+                        Sub-menú visual con vista previa grande al seleccionar un corte.
+                      </p>
+                    </div>
+                    {editingStyleId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingStyleId(null);
+                          setNewStyle(EMPTY_STYLE);
+                        }}
+                        className="text-xs text-zinc-400 hover:text-white flex items-center gap-1"
+                      >
+                        <X className="h-3.5 w-3.5" /> Cancelar
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {styles.length === 0 ? (
+                      <p className="text-xs text-zinc-500 py-3">
+                        Agrega cortes (ej. Mid Fade, Low Taper, Mullet, Clásico) con su foto para que el cliente elija.
+                      </p>
+                    ) : (
+                      styles.map((st) => {
+                        const parentSrv = services.find((s) => s.id === st.service_id);
+                        return (
+                          <div
+                            key={st.id}
+                            className={`flex items-center justify-between gap-2 rounded-xl border p-3 text-xs transition ${
+                              editingStyleId === st.id
+                                ? "border-amber-500 bg-amber-500/10"
+                                : "border-zinc-800/80 bg-zinc-950/80"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {st.image_url ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPhoto({
+                                      url: st.image_url,
+                                      title: st.name,
+                                      description: st.description,
+                                    })
+                                  }
+                                  className="relative group h-11 w-11 shrink-0 rounded-lg overflow-hidden border border-white/15"
+                                  title="Ver foto grande"
+                                >
+                                  <img
+                                    src={st.image_url}
+                                    alt={st.name}
+                                    className="h-full w-full object-cover"
+                                  />
+                                  <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                                    <ZoomIn className="h-4 w-4 text-white" />
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-amber-400">
+                                  <Scissors className="h-4 w-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <strong className="text-sm text-white truncate block">{st.name}</strong>
+                                <p className="text-[11px] text-amber-400/90 truncate">
+                                  {parentSrv ? parentSrv.name : "Todos los servicios de corte"}
+                                </p>
+                                {st.description && (
+                                  <p className="text-zinc-400 truncate">{st.description}</p>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingStyleId(st.id);
+                                  setNewStyle({
+                                    name: st.name,
+                                    description: st.description || "",
+                                    service_id: st.service_id ? String(st.service_id) : "",
+                                    image_url: st.image_url || "",
+                                  });
+                                }}
+                                className="rounded-lg border border-zinc-700 p-1.5 text-zinc-300 hover:border-amber-400 hover:text-amber-300"
+                                title="Editar estilo"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteStyle(st)}
+                                className="rounded-lg border border-zinc-700 p-1.5 text-zinc-300 hover:border-red-500 hover:text-red-400"
+                                title="Eliminar estilo"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSubmitStyle} className="space-y-2.5 pt-3 border-t border-zinc-800">
+                    <p className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                      {editingStyleId ? "Editando estilo de corte" : "Nuevo estilo de corte"}
+                    </p>
+                    <input
+                      required
+                      placeholder="Nombre del corte (ej. Mid Fade, Low Taper, Mullet)"
+                      value={newStyle.name}
+                      onChange={(e) => setNewStyle({ ...newStyle, name: e.target.value })}
+                      className="input-field py-2.5 text-xs"
+                    />
+                    <select
+                      value={newStyle.service_id}
+                      onChange={(e) => setNewStyle({ ...newStyle, service_id: e.target.value })}
+                      className="input-field py-2.5 text-xs"
+                    >
+                      <option value="">Mostrar en todos los servicios de corte / combo</option>
+                      {services.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          Solo en: {s.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      placeholder="Descripción corta (ej. Degradado medio a cero)"
+                      value={newStyle.description}
+                      onChange={(e) => setNewStyle({ ...newStyle, description: e.target.value })}
+                      className="input-field py-2.5 text-xs"
+                    />
+                    <div className="flex items-center gap-2">
+                      <label className="btn-secondary flex-1 py-2 text-xs cursor-pointer">
+                        {uploadingStyleImg ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <>
+                            <Camera className="h-3.5 w-3.5 text-amber-400" />
+                            {newStyle.image_url ? "Cambiar foto del estilo" : "Subir foto del estilo"}
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            setUploadingStyleImg(true);
+                            try {
+                              const up = await apiUploadFile("/api/owner/upload?folder=styles", file);
+                              setNewStyle((prev) => ({ ...prev, image_url: up.url }));
+                            } catch (err) {
+                              alert(err.message);
+                            } finally {
+                              setUploadingStyleImg(false);
+                            }
+                          }}
+                        />
+                      </label>
+                      {newStyle.image_url && (
+                        <img
+                          src={newStyle.image_url}
+                          alt="Preview estilo"
+                          className="h-9 w-9 rounded-lg object-cover border border-amber-500/40"
+                        />
+                      )}
+                    </div>
+                    <button type="submit" className="btn-primary w-full py-2.5 text-xs">
+                      {editingStyleId ? (
+                        <>
+                          <Check className="h-4 w-4" /> Guardar estilo
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-4 w-4" /> Agregar Estilo de Corte
                         </>
                       )}
                     </button>
@@ -2049,6 +2294,38 @@ export default function OwnerDashboard() {
           </>
         )}
       </main>
+
+      {/* Modal Vista Previa Grande de Corte */}
+      {previewPhoto && (
+        <div
+          onClick={() => setPreviewPhoto(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-lg overflow-hidden rounded-3xl border border-white/15 bg-zinc-950 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewPhoto(null)}
+              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={previewPhoto.url}
+              alt={previewPhoto.title}
+              className="max-h-[75vh] w-full object-contain bg-black"
+            />
+            <div className="p-4 border-t border-zinc-800">
+              <p className="font-bold text-base text-white">{previewPhoto.title}</p>
+              {previewPhoto.description && (
+                <p className="text-xs text-zinc-400 mt-1">{previewPhoto.description}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

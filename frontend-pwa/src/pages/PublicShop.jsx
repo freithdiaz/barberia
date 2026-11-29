@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowRight,
   Award,
   Calendar,
+  Check,
   CheckCircle2,
   Clock,
   Compass,
@@ -18,6 +19,7 @@ import {
   Trash2,
   Users,
   X,
+  ZoomIn,
 } from "lucide-react";
 import { apiRequest, getWsUrl } from "../lib/api";
 import { formatCop, todayIsoDate } from "../lib/format";
@@ -85,6 +87,8 @@ export default function PublicShop() {
 
   // Estado de reserva
   const [selectedService, setSelectedService] = useState(null);
+  const [selectedStyle, setSelectedStyle] = useState(null);
+  const [previewPhoto, setPreviewPhoto] = useState(null);
   const [selectedBarber, setSelectedBarber] = useState(null);
   const [targetDate, setTargetDate] = useState(todayIsoDate());
   const [slots, setSlots] = useState([]);
@@ -339,6 +343,7 @@ export default function PublicShop() {
           customer_name: customerName,
           customer_phone: customerPhone,
           set_favorite_barber: setFavorite,
+          notes: selectedStyle ? `Estilo: ${selectedStyle.name}` : null,
         },
       });
       setBookingResult(res);
@@ -412,6 +417,32 @@ export default function PublicShop() {
     }
   }
 
+  const shop = data?.shop;
+  const live_queue = data?.live_queue;
+  const barbers = data?.barbers || [];
+  const services = data?.services || [];
+  const styles = data?.styles || [];
+  const promotions = data?.promotions || [];
+
+  // Filtrar estilos de corte aplicables al servicio elegido
+  const availableStyles = useMemo(() => {
+    if (!selectedService || !styles.length) return [];
+    const srvName = (selectedService.name || "").toLowerCase();
+    const isHaircutService =
+      selectedService.is_combo ||
+      /(corte|fade|combo|cabello|pelo|barber|degradado|taper|mullet)/i.test(srvName);
+    return styles.filter((st) => {
+      if (st.service_id) return st.service_id === selectedService.id;
+      return isHaircutService;
+    });
+  }, [selectedService, styles]);
+
+  useEffect(() => {
+    if (selectedStyle && !availableStyles.some((st) => st.id === selectedStyle.id)) {
+      setSelectedStyle(null);
+    }
+  }, [availableStyles, selectedStyle]);
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-950">
@@ -433,15 +464,14 @@ export default function PublicShop() {
     );
   }
 
-  const { shop, live_queue, barbers, services, promotions } = data;
   const accent = shop.accent_color || "#F59E0B";
   const shopWaDigits = (shop.wa_connected_phone || shop.whatsapp_phone || "").replace(/\D/g, "");
   const waBookingHref = shopWaDigits
     ? `https://wa.me/${shopWaDigits}?text=${encodeURIComponent(
         selectedService && selectedBarber && selectedSlot
-          ? `Hola! Soy ${customerName || "cliente"}, quiero agendar ${selectedService.name} con ${
-              selectedBarber.name
-            } el ${targetDate} a las ${selectedSlot}.`
+          ? `Hola! Soy ${customerName || "cliente"}, quiero agendar ${selectedService.name}${
+              selectedStyle ? ` (${selectedStyle.name})` : ""
+            } con ${selectedBarber.name} el ${targetDate} a las ${selectedSlot}.`
           : "Hola"
       )}`
     : null;
@@ -690,6 +720,12 @@ export default function PublicShop() {
                   <strong>{bookingResult.service_name}</strong>.
                 </p>
                 <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 text-xs sm:text-sm space-y-2">
+                  {bookingResult.notes && (
+                    <p className="text-zinc-400">
+                      Corte elegido:{" "}
+                      <span className="text-amber-300 font-semibold">{bookingResult.notes}</span>
+                    </p>
+                  )}
                   <p className="text-zinc-400">
                     Fecha y hora:{" "}
                     <span className="text-zinc-100 font-semibold">
@@ -740,23 +776,48 @@ export default function PublicShop() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {services.map((s) => {
                         const chosen = selectedService?.id === s.id;
+                        const imgSrc = getServiceImage(s);
                         return (
-                          <button
-                            type="button"
+                          <div
                             key={s.id}
+                            role="button"
+                            tabIndex={0}
                             onClick={() => setSelectedService(s)}
-                            className={`group w-full text-left rounded-2xl border p-3 transition flex items-center gap-3 ${
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setSelectedService(s);
+                              }
+                            }}
+                            className={`group w-full text-left rounded-2xl border p-3 transition flex items-center gap-3 cursor-pointer ${
                               chosen
                                 ? "border-amber-500 bg-amber-500/10 shadow-md shadow-amber-500/10"
                                 : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700"
                             }`}
                           >
-                            <img
-                              src={getServiceImage(s)}
-                              alt={s.name}
-                              loading="lazy"
-                              className="h-16 w-16 shrink-0 rounded-xl object-cover border border-white/10"
-                            />
+                            <div
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreviewPhoto({
+                                  url: imgSrc,
+                                  title: s.name,
+                                  description: s.description || `${s.duration_min} min • ${formatCop(s.price_cop)}`,
+                                  service: s,
+                                });
+                              }}
+                              className="relative h-16 w-16 shrink-0 rounded-xl overflow-hidden border border-white/10"
+                              title="Ver imagen grande"
+                            >
+                              <img
+                                src={imgSrc}
+                                alt={s.name}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                              <span className="absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-md bg-black/70 text-white">
+                                <ZoomIn className="h-3 w-3" />
+                              </span>
+                            </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="text-sm font-bold text-white truncate">
@@ -775,10 +836,100 @@ export default function PublicShop() {
                                 {formatCop(s.price_cop)}
                               </p>
                             </div>
-                          </button>
+                          </div>
                         );
                       })}
                     </div>
+
+                    {/* Sub-menu visual de estilos de corte disponibles para este servicio */}
+                    {availableStyles.length > 0 && (
+                      <div className="pt-3 mt-2 border-t border-zinc-800/80 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+                              Estilos de corte disponibles (opcional)
+                            </p>
+                            <p className="text-[11px] text-zinc-400">
+                              Toca un estilo para elegirlo o pulsa la lupa para verlo en grande.
+                            </p>
+                          </div>
+                          {selectedStyle && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedStyle(null)}
+                              className="text-[11px] text-zinc-400 hover:text-white shrink-0"
+                            >
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                          {availableStyles.map((st) => {
+                            const isPicked = selectedStyle?.id === st.id;
+                            const stImg = st.image_url || getServiceImage(selectedService);
+                            return (
+                              <div
+                                key={st.id}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => setSelectedStyle(isPicked ? null : st)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    setSelectedStyle(isPicked ? null : st);
+                                  }
+                                }}
+                                className={`group relative overflow-hidden rounded-2xl border transition cursor-pointer ${
+                                  isPicked
+                                    ? "border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50"
+                                    : "border-zinc-800 bg-zinc-950/80 hover:border-zinc-700"
+                                }`}
+                              >
+                                <div className="relative h-28 w-full overflow-hidden bg-zinc-900">
+                                  <img
+                                    src={stImg}
+                                    alt={st.name}
+                                    loading="lazy"
+                                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                  />
+                                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPreviewPhoto({
+                                        url: stImg,
+                                        title: st.name,
+                                        description: st.description,
+                                        style: st,
+                                      });
+                                    }}
+                                    className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white backdrop-blur hover:bg-amber-500 hover:text-zinc-950 transition"
+                                    title="Ver corte en grande"
+                                  >
+                                    <ZoomIn className="h-3.5 w-3.5" />
+                                  </button>
+                                  {isPicked && (
+                                    <span className="absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-zinc-950 shadow">
+                                      <Check className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="p-2.5">
+                                  <p className="text-xs font-bold text-white truncate">{st.name}</p>
+                                  {st.description && (
+                                    <p className="text-[10px] text-zinc-400 line-clamp-1 mt-0.5">
+                                      {st.description}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Paso 2: Barberos con retrato */}
@@ -896,7 +1047,10 @@ export default function PublicShop() {
                     {selectedService && selectedBarber && (
                       <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 text-xs flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="font-bold text-white truncate">{selectedService.name}</p>
+                          <p className="font-bold text-white truncate">
+                            {selectedService.name}
+                            {selectedStyle ? ` • ${selectedStyle.name}` : ""}
+                          </p>
                           <p className="text-zinc-400 truncate">
                             Con {selectedBarber.name} • {targetDate}{" "}
                             {selectedSlot ? `a las ${selectedSlot}` : "(elige hora)"}
@@ -1256,6 +1410,67 @@ export default function PublicShop() {
                 </button>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Vista Previa Grande de Corte / Servicio */}
+      {previewPhoto && (
+        <div
+          onClick={() => setPreviewPhoto(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-lg overflow-hidden rounded-3xl border border-white/15 bg-zinc-950 shadow-2xl animate-fade-up"
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewPhoto(null)}
+              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
+              aria-label="Cerrar vista previa"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={previewPhoto.url}
+              alt={previewPhoto.title}
+              className="max-h-[70vh] w-full object-contain bg-black"
+            />
+            <div className="p-4 border-t border-zinc-800 space-y-3">
+              <div>
+                <p className="font-bold text-base text-white">{previewPhoto.title}</p>
+                {previewPhoto.description && (
+                  <p className="text-xs text-zinc-400 mt-1">{previewPhoto.description}</p>
+                )}
+              </div>
+              {previewPhoto.style && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStyle(previewPhoto.style);
+                    setPreviewPhoto(null);
+                  }}
+                  className="btn-primary w-full py-2.5 text-xs"
+                  style={{ background: accent, color: "#09090b" }}
+                >
+                  <Check className="h-4 w-4" /> Elegir este corte
+                </button>
+              )}
+              {previewPhoto.service && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedService(previewPhoto.service);
+                    setPreviewPhoto(null);
+                  }}
+                  className="btn-primary w-full py-2.5 text-xs"
+                  style={{ background: accent, color: "#09090b" }}
+                >
+                  <Check className="h-4 w-4" /> Seleccionar este servicio
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
