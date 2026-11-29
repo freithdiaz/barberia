@@ -99,14 +99,6 @@ export default function PublicShop() {
   const [bookingResult, setBookingResult] = useState(null);
   const [bookingError, setBookingError] = useState("");
 
-  // Modal fila virtual
-  const [queueModal, setQueueModal] = useState(false);
-  const [qName, setQName] = useState(initialProfile.name);
-  const [qPhone, setQPhone] = useState(initialProfile.phone);
-  const [qBarberId, setQBarberId] = useState("");
-  const [qResult, setQResult] = useState(null);
-  const [qSubmitting, setQSubmitting] = useState(false);
-
   // Modal otras barberias cercanas con turno disponible
   const [nearbyModal, setNearbyModal] = useState(false);
   const [nearbyShops, setNearbyShops] = useState([]);
@@ -165,8 +157,6 @@ export default function PublicShop() {
         setCustomerProfile(res);
         if (res.found && res.customer_name) {
           setCustomerName((prev) => prev || res.customer_name);
-          setQName((prev) => prev || res.customer_name);
-          setQPhone((prev) => prev || clean);
           setLoyaltyPhone((prev) => prev || clean);
           saveGlobalClientProfile(res.customer_name, clean);
           setLoyaltyData({
@@ -198,8 +188,6 @@ export default function PublicShop() {
     const prof = loadGlobalClientProfile(slug);
     setCustomerName(prof.name);
     setCustomerPhone(prof.phone);
-    setQName(prof.name);
-    setQPhone(prof.phone);
     setLoyaltyPhone(prof.phone);
 
     apiRequest(`/api/public/${slug}`, { auth: false })
@@ -215,7 +203,7 @@ export default function PublicShop() {
       .finally(() => setLoading(false));
   }, [slug]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // WebSocket en vivo para fila virtual y estado En Silla
+  // WebSocket en vivo para estado En Silla
   useEffect(() => {
     if (!slug) return;
     let ws;
@@ -245,8 +233,6 @@ export default function PublicShop() {
                   }
                 : prev
             );
-          } else if (msg.event === "queue.updated") {
-            setData((prev) => (prev ? { ...prev, live_queue: msg.data } : prev));
           }
         } catch {
           // ignore
@@ -372,31 +358,6 @@ export default function PublicShop() {
     }
   }
 
-  async function handleJoinQueue(e) {
-    e.preventDefault();
-    setQSubmitting(true);
-    try {
-      saveGlobalClientProfile(qName, qPhone);
-      const res = await apiRequest(`/api/public/${slug}/queue/join`, {
-        method: "POST",
-        auth: false,
-        body: {
-          barber_id: qBarberId ? Number(qBarberId) : null,
-          service_id: selectedService?.id || null,
-          customer_name: qName,
-          customer_phone: qPhone,
-        },
-      });
-      setQResult(res);
-      setCustomerName((prev) => prev || qName);
-      setCustomerPhone((prev) => prev || qPhone);
-    } catch (err) {
-      alert(err.message || "No se pudo tomar turno");
-    } finally {
-      setQSubmitting(false);
-    }
-  }
-
   async function handleCheckLoyalty(e) {
     e.preventDefault();
     if (!loyaltyPhone.trim()) return;
@@ -418,7 +379,6 @@ export default function PublicShop() {
   }
 
   const shop = data?.shop;
-  const live_queue = data?.live_queue;
   const barbers = data?.barbers || [];
   const services = data?.services || [];
   const styles = data?.styles || [];
@@ -576,30 +536,6 @@ export default function PublicShop() {
                 )}
               </div>
             </div>
-
-            {/* Boton rapido de Fila en escritorio */}
-            <div className="hidden lg:flex items-center gap-3 rounded-2xl border border-white/15 bg-black/55 px-4 py-3 backdrop-blur-xl">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                  Fila en vivo • ~{live_queue.estimated_wait_min} min
-                </p>
-                <p className="text-sm font-bold text-white">
-                  {live_queue.waiting_count === 0
-                    ? "Sin fila ahora"
-                    : `${live_queue.waiting_count} esperando`}
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setQResult(null);
-                  setQueueModal(true);
-                }}
-                className="btn-primary py-2.5 px-4 text-xs"
-                style={{ background: accent, color: "#09090b" }}
-              >
-                <Users className="h-3.5 w-3.5" /> Tomar turno
-              </button>
-            </div>
           </div>
         </div>
       </header>
@@ -646,42 +582,6 @@ export default function PublicShop() {
             </div>
           </section>
         )}
-
-        {/* Tarjeta Fila Virtual en Vivo (visible en movil y tablet) */}
-        <section className="glass-card p-4 lg:hidden">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      wsConnected ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"
-                    }`}
-                  />
-                  Fila en vivo
-                </span>
-                <span className="text-xs text-zinc-400">
-                  ~{live_queue.estimated_wait_min} min espera
-                </span>
-              </div>
-              <p className="mt-1.5 text-sm font-bold text-white">
-                {live_queue.waiting_count === 0
-                  ? "¡Sin fila ahora! Sillas listas"
-                  : `${live_queue.waiting_count} persona(s) esperando turno`}
-              </p>
-            </div>
-            <button
-              onClick={() => {
-                setQResult(null);
-                setQueueModal(true);
-              }}
-              className="btn-primary px-3.5 py-2.5 text-xs shrink-0"
-              style={{ background: accent, color: "#09090b" }}
-            >
-              <Users className="h-3.5 w-3.5" /> Tomar turno
-            </button>
-          </div>
-        </section>
 
         {/* Navegacion Tabs */}
         <div className="grid grid-cols-3 sm:inline-grid sm:grid-cols-3 gap-1.5 rounded-2xl bg-zinc-900/90 p-1.5 border border-zinc-800/80">
@@ -1347,69 +1247,6 @@ export default function PublicShop() {
                 ))
               )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Fila Virtual */}
-      {queueModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="glass-card w-full max-w-sm p-6 space-y-4 animate-fade-up">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-bold uppercase">Turno en Fila Virtual</h3>
-              <button onClick={() => setQueueModal(false)} className="text-zinc-400 hover:text-white">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {qResult ? (
-              <div className="text-center space-y-3 py-2">
-                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/20 border border-amber-500/40 font-display text-3xl font-bold text-amber-400">
-                  #{qResult.position}
-                </div>
-                <p className="text-sm font-bold">¡Turno asignado con {qResult.barber_name}!</p>
-                <p className="text-xs text-zinc-400">
-                  Espera estimada: ~{qResult.estimated_wait_min} minutos. Te avisaremos por WhatsApp.
-                </p>
-                <button onClick={() => setQueueModal(false)} className="btn-primary w-full">
-                  Entendido
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleJoinQueue} className="space-y-3">
-                <input
-                  type="text"
-                  required
-                  value={qName}
-                  onChange={(e) => setQName(e.target.value)}
-                  placeholder="Tu nombre"
-                  className="input-field"
-                />
-                <input
-                  type="tel"
-                  required
-                  value={qPhone}
-                  onChange={(e) => setQPhone(e.target.value)}
-                  placeholder="Tu WhatsApp (ej. 3001234567)"
-                  className="input-field"
-                />
-                <select
-                  value={qBarberId}
-                  onChange={(e) => setQBarberId(e.target.value)}
-                  className="input-field"
-                >
-                  <option value="">Primer barbero disponible</option>
-                  {barbers.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.is_busy ? "En silla" : "Libre"})
-                    </option>
-                  ))}
-                </select>
-                <button type="submit" disabled={qSubmitting} className="btn-primary w-full">
-                  {qSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Confirmar turno"}
-                </button>
-              </form>
-            )}
           </div>
         </div>
       )}

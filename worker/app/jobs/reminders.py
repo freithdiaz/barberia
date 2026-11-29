@@ -85,7 +85,7 @@ async def run_reminders_once() -> int:
                 f"⏰ *Recordatorio de cita (en 3 horas) — {r['tenant_name']}*\n\n"
                 f"{{Hola|Qué más}} *{r['customer_name']}*! Te recordamos tu cita hoy a las *{hora_str}* "
                 f"con *{r['barber_name']}* ({srv_str}).{addr_line}\n\n"
-                "Responde *CONFIRMO* para asegurar tu silla, o escribe *6* si necesitas cancelar o reagendar a tiempo."
+                "Responde *CONFIRMO* para asegurar tu silla, o escribe *5* si necesitas cancelar o reagendar a tiempo."
             )
             try:
                 await wa_client.send_message(r["tenant_slug"], r["customer_phone"], msg)

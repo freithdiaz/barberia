@@ -1945,7 +1945,7 @@ export default function OwnerDashboard() {
                     </h2>
                     <p className="mt-2 text-xs leading-relaxed text-zinc-400">
                       Descarga e imprime el código QR de tu barbería. Al escanearlo, tus clientes
-                      abren directamente tu app de citas y fila virtual en{" "}
+                      abren directamente tu app de citas en{" "}
                       <span className="text-amber-400 font-semibold">/b/{shop?.slug}</span>.
                     </p>
                   </div>

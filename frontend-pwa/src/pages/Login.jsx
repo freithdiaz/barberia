@@ -78,7 +78,7 @@ export default function Login() {
                 </span>
               </h2>
               <p className="text-sm leading-relaxed text-zinc-300">
-                Bot de WhatsApp 24/7, fila virtual en vivo, liquidación automática de comisiones y
+                Bot de WhatsApp 24/7, agenda en vivo, liquidación automática de comisiones y
                 recordatorios anti-plantones trabajando mientras tú atiendes.
               </p>
 

@@ -77,11 +77,10 @@ async def _build_main_menu(db: AsyncSession, tenant: Tenant, push_name: str) -> 
         f"{busy_banner}\n"
         "Responde con el *numero* de la opcion:\n"
         "1️⃣ Agendar cita ahora\n"
-        "2️⃣ Ver fila virtual de hoy\n"
-        "3️⃣ Catalogo de cortes y precios\n"
-        "4️⃣ Promociones activas\n"
-        "5️⃣ Mis puntos y proximas citas\n"
-        "6️⃣ Cancelar o cambiar mi cita\n\n"
+        "2️⃣ Catalogo de cortes y precios\n"
+        "3️⃣ Promociones activas\n"
+        "4️⃣ Mis puntos y proximas citas\n"
+        "5️⃣ Cancelar o cambiar mi cita\n\n"
         f"📲 Tambien puedes reservar visualmente en nuestra app:\n{pwa_url}"
     )
 
@@ -404,9 +403,9 @@ async def handle_incoming_message(
             await redis_client.set(_lid_phone_key(tenant.slug, lid_jid), pending_phone)
 
         next_action = state.get("next_action")
-        if next_action == "5":
+        if next_action == "4":
             await _send_points_and_appointments(db, tenant, cust, reply_target)
-        elif next_action == "6":
+        elif next_action == "5":
             await _start_manage_appointment(db, tenant, cust, state_id, reply_target)
         else:
             reply = await _build_main_menu(db, tenant, cust.name if cust else display_name)
@@ -436,29 +435,6 @@ async def handle_incoming_message(
             return
 
         if lower == "2":
-            today_start = datetime.combine(date.today(), datetime.min.time())
-            q_count = (
-                await db.execute(
-                    select(func.count(Appointment.id)).where(
-                        Appointment.tenant_id == tenant.id,
-                        Appointment.status == "in_queue",
-                        Appointment.created_at >= today_start,
-                    )
-                )
-            ).scalar() or 0
-            est_wait = q_count * 20
-            pwa_url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/b/{tenant.slug}"
-            await wa_provider.send_message(
-                tenant.slug,
-                reply_target,
-                f"⏳ *Fila virtual en vivo — {tenant.name}*\n"
-                f"• Personas esperando ahora: *{q_count}*\n"
-                f"• Tiempo estimado: *~{est_wait} min*\n\n"
-                f"Toma tu turno desde aqui o escribe *1* para agendar hora exacta:\n{pwa_url}",
-            )
-            return
-
-        if lower == "3":
             srv_res = await db.execute(
                 select(Service).where(Service.tenant_id == tenant.id, Service.is_active.is_(True))
             )
@@ -471,7 +447,7 @@ async def handle_incoming_message(
             await wa_provider.send_message(tenant.slug, reply_target, "\n".join(lines))
             return
 
-        if lower == "4":
+        if lower == "3":
             promo_res = await db.execute(
                 select(Promotion).where(Promotion.tenant_id == tenant.id, Promotion.is_active.is_(True))
             )
@@ -489,9 +465,9 @@ async def handle_incoming_message(
             await wa_provider.send_message(tenant.slug, reply_target, "\n".join(lines))
             return
 
-        if lower == "5":
+        if lower == "4":
             if not reg_cust and is_unresolved_lid:
-                await _set_state(tenant.slug, state_id, {"step": "link_phone", "next_action": "5"})
+                await _set_state(tenant.slug, state_id, {"step": "link_phone", "next_action": "4"})
                 await wa_provider.send_message(
                     tenant.slug,
                     reply_target,
@@ -502,9 +478,9 @@ async def handle_incoming_message(
             await _send_points_and_appointments(db, tenant, reg_cust, reply_target)
             return
 
-        if lower == "6" or any(k in lower for k in ("cancelar cita", "reprogramar", "cambiar hora", "cambiar cita")):
+        if lower == "5" or any(k in lower for k in ("cancelar cita", "reprogramar", "cambiar hora", "cambiar cita")):
             if not reg_cust and is_unresolved_lid:
-                await _set_state(tenant.slug, state_id, {"step": "link_phone", "next_action": "6"})
+                await _set_state(tenant.slug, state_id, {"step": "link_phone", "next_action": "5"})
                 await wa_provider.send_message(
                     tenant.slug,
                     reply_target,

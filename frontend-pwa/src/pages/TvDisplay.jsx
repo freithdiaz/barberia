@@ -175,62 +175,34 @@ export default function TvDisplay() {
             </div>
           </section>
 
-          {/* Fila Virtual + Proximas Citas */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-1">
-            <section className="glass-card p-6">
-              <h2 className="font-display text-xl font-bold uppercase tracking-wider text-amber-400 mb-4 flex items-center gap-2">
-                <Users className="h-5 w-5" /> Fila Virtual ({queue.length})
-              </h2>
-              {queue.length === 0 ? (
-                <p className="text-zinc-400 text-base py-6">
-                  ¡Sin fila en este momento! Escanea el QR para pasar de inmediato.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {queue.slice(0, 6).map((q) => (
-                    <div
-                      key={q.position}
-                      className="flex items-center justify-between rounded-2xl border border-white/10 bg-zinc-900/80 px-4 py-3"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500 font-display text-xl font-bold text-zinc-950">
-                          #{q.position}
-                        </span>
-                        <span className="text-lg font-bold text-white">{q.customer_name}</span>
-                      </div>
-                      <span className="text-xs font-semibold text-zinc-400">con {q.barber_name}</span>
+          {/* Proximas Citas Hoy */}
+          <section className="glass-card p-6 flex-1">
+            <h2 className="font-display text-xl font-bold uppercase tracking-wider text-amber-400 mb-4 flex items-center gap-2">
+              <Clock className="h-5 w-5" /> Próximas Citas Hoy
+            </h2>
+            {upcoming.length === 0 ? (
+              <p className="text-zinc-400 text-base py-6">
+                Agenda abierta hoy. Escanea el QR para reservar tu horario.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {upcoming.map((a) => (
+                  <div
+                    key={a.id}
+                    className="flex items-center justify-between rounded-2xl border border-white/10 bg-zinc-900/80 px-4 py-3"
+                  >
+                    <div>
+                      <p className="text-lg font-bold text-white">{a.customer_name}</p>
+                      <p className="text-xs text-zinc-400">con {a.barber_name}</p>
                     </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="glass-card p-6">
-              <h2 className="font-display text-xl font-bold uppercase tracking-wider text-amber-400 mb-4 flex items-center gap-2">
-                <Clock className="h-5 w-5" /> Próximas Citas Hoy
-              </h2>
-              {upcoming.length === 0 ? (
-                <p className="text-zinc-400 text-base py-6">Agenda abierta para walk-ins.</p>
-              ) : (
-                <div className="space-y-3">
-                  {upcoming.map((a) => (
-                    <div
-                      key={a.id}
-                      className="flex items-center justify-between rounded-2xl border border-white/10 bg-zinc-900/80 px-4 py-3"
-                    >
-                      <div>
-                        <p className="text-lg font-bold text-white">{a.customer_name}</p>
-                        <p className="text-xs text-zinc-400">con {a.barber_name}</p>
-                      </div>
-                      <span className="rounded-xl bg-amber-500/20 px-3 py-1.5 text-sm font-extrabold text-amber-300">
-                        {a.time}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
+                    <span className="rounded-xl bg-amber-500/20 px-3 py-1.5 text-sm font-extrabold text-amber-300">
+                      {a.time}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Columna Derecha (4/12): QR Gigante + Promo Rotativa */}
@@ -240,7 +212,7 @@ export default function TvDisplay() {
               Escanea con tu celular
             </p>
             <h2 className="font-display text-2xl font-bold uppercase mt-1 text-white">
-              Agenda o Toma Turno
+              Agenda tu Cita
             </h2>
             <div className="mt-4 rounded-2xl bg-white p-3 shadow-2xl">
               <img src={qrApiUrl} alt="QR Barbería" className="h-52 w-52" />

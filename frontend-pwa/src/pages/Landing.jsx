@@ -59,7 +59,7 @@ export default function Landing() {
         <div className="relative z-20 mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-4 py-16 text-center animate-fade-up">
           <span className="mb-5 inline-flex items-center gap-2 rounded-full border border-amber-400/35 bg-amber-500/15 px-4 py-1.5 text-xs font-semibold text-amber-300 backdrop-blur-md">
             <Sparkles className="h-3.5 w-3.5" />
-            Agenda Online • Fila Virtual en Vivo • Bot WhatsApp 24/7
+            Agenda Online • Horarios en Vivo • Bot WhatsApp 24/7
           </span>
 
           <h1 className="font-display text-4xl font-bold uppercase leading-[1.02] tracking-tight text-white sm:text-6xl md:text-7xl">
@@ -112,8 +112,8 @@ export default function Landing() {
               icon: MessageCircle,
             },
             {
-              title: "Fila Virtual y Modo TV",
-              desc: "Tablero en vivo para televisor del local, walk-ins y estado En Silla.",
+              title: "Modo TV en Vivo",
+              desc: "Tablero en vivo para televisor del local con próximas citas y estado En Silla.",
               img: SERVICE_IMAGES.combo,
               icon: Users,
             },

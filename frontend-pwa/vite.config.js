@@ -9,9 +9,9 @@ export default defineConfig({
       registerType: "autoUpdate",
       includeAssets: ["icon.svg", "pwa-192x192.png", "pwa-512x512.png"],
       manifest: {
-        name: "Barbería SaaS — Citas y Fila en Vivo",
+        name: "Barbería SaaS — Agenda y Citas en Vivo",
         short_name: "Barbería",
-        description: "Agenda tu corte, revisa la fila virtual en vivo y acumula sellos.",
+        description: "Agenda tu corte, elige tu estilo y acumula sellos.",
         theme_color: "#09090b",
         background_color: "#09090b",
         display: "standalone",
