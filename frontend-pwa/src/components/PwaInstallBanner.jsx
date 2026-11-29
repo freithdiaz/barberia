@@ -11,11 +11,9 @@ function isStandaloneMode() {
   );
 }
 
-function detectPlatform() {
+function isIOSDevice() {
   const ua = (navigator.userAgent || "").toLowerCase();
-  const isIOS = /iphone|ipad|ipod/.test(ua);
-  const isAndroid = /android/.test(ua);
-  return { isIOS, isAndroid, isMobile: isIOS || isAndroid };
+  return /iphone|ipad|ipod/.test(ua);
 }
 
 export default function PwaInstallBanner() {
@@ -27,7 +25,7 @@ export default function PwaInstallBanner() {
     () => sessionStorage.getItem(DISMISS_KEY) === "1"
   );
   const [installed, setInstalled] = useState(() => isStandaloneMode());
-  const [showManualTip, setShowManualTip] = useState(false);
+  const [showIosTip, setShowIosTip] = useState(false);
 
   useEffect(() => {
     if (window.__deferredPwaPrompt) {
@@ -59,10 +57,10 @@ export default function PwaInstallBanner() {
     return null;
   }
 
-  const { isIOS, isMobile } = detectPlatform();
-  // En escritorio solo mostrar si el navegador disparo el prompt nativo;
-  // en celular mostrar siempre (nativo en 1 toque si esta listo, o guia rapida si iOS / cooldown)
-  if (!deferredPrompt && !isMobile) {
+  const isIOS = isIOSDevice();
+  // En Android/PC solo mostrar cuando el cuadro nativo de instalacion este listo;
+  // en iPhone/iPad (Safari) mostrar guia directa porque iOS no soporta beforeinstallprompt
+  if (!deferredPrompt && !isIOS) {
     return null;
   }
 
@@ -77,7 +75,7 @@ export default function PwaInstallBanner() {
       }
       return;
     }
-    setShowManualTip((prev) => !prev);
+    setShowIosTip((prev) => !prev);
   }
 
   function handleDismiss() {
@@ -114,23 +112,13 @@ export default function PwaInstallBanner() {
           </div>
         </div>
 
-        {showManualTip && !deferredPrompt && (
+        {showIosTip && isIOS && (
           <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
-            {isIOS ? (
-              <>
-                <Share className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                <span>
-                  En Safari toca <strong>Compartir</strong> y luego{" "}
-                  <strong>Agregar a pantalla de inicio</strong>.
-                </span>
-              </>
-            ) : (
-              <span>
-                En Chrome toca el menú <strong>⋮</strong> (arriba a la derecha) y elige{" "}
-                <strong>Instalar aplicación</strong> o{" "}
-                <strong>Agregar a pantalla principal</strong>.
-              </span>
-            )}
+            <Share className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              En Safari toca <strong>Compartir</strong> y luego{" "}
+              <strong>Agregar a pantalla de inicio</strong>.
+            </span>
           </div>
         )}
       </div>

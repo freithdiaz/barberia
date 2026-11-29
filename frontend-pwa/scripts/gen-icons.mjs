@@ -100,6 +100,16 @@ function renderIconPng(size) {
 
 const outDir = path.resolve(process.cwd(), "public");
 fs.mkdirSync(outDir, { recursive: true });
+
+// Elimina archivos PWA manuales antiguos para evitar choque con vite-plugin-pwa
+for (const legacy of ["sw.js", "manifest.webmanifest"]) {
+  const legacyPath = path.join(outDir, legacy);
+  if (fs.existsSync(legacyPath)) {
+    fs.unlinkSync(legacyPath);
+    console.log(`[icons] Removed legacy ${legacyPath}`);
+  }
+}
+
 for (const size of [192, 512]) {
   const filePath = path.join(outDir, `pwa-${size}x${size}.png`);
   fs.writeFileSync(filePath, renderIconPng(size));
