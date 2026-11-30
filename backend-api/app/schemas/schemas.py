@@ -318,6 +318,13 @@ class PublicCancelRequest(BaseModel):
     customer_phone: str = Field(..., min_length=7, max_length=32)
 
 
+class PublicReviewCreate(BaseModel):
+    appointment_id: int
+    rating: int = Field(..., ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=300)
+    customer_phone: str | None = None
+
+
 class ReengageRequest(BaseModel):
     inactive_days: int = Field(default=20, ge=1, le=365)
     message: str = Field(..., min_length=5, max_length=1000)

@@ -21,11 +21,17 @@ from app.models.models import (
     Customer,
     HaircutStyle,
     Promotion,
+    Review,
     Service,
     Tenant,
     User,
 )
-from app.schemas.schemas import PublicBookingRequest, PublicCancelRequest, VirtualQueueJoinRequest
+from app.schemas.schemas import (
+    PublicBookingRequest,
+    PublicCancelRequest,
+    PublicReviewCreate,
+    VirtualQueueJoinRequest,
+)
 from app.services.booking_service import (
     create_appointment_safe,
     get_available_slots,
@@ -188,6 +194,116 @@ async def get_nearby_shops(
     return {"date": day.isoformat(), "shops": results}
 
 
+async def _get_barber_stats_map(
+    db: AsyncSession,
+    barber_ids: list[int],
+) -> dict[int, dict]:
+    """Devuelve {barber_id: {rating_avg, reviews_count, completed_services_count}}."""
+    if not barber_ids:
+        return {}
+
+    review_rows = (
+        await db.execute(
+            select(
+                Review.barber_id,
+                func.avg(Review.rating).label("avg_rating"),
+                func.count(Review.id).label("reviews_count"),
+            )
+            .where(Review.barber_id.in_(barber_ids))
+            .group_by(Review.barber_id)
+        )
+    ).all()
+
+    completed_rows = (
+        await db.execute(
+            select(
+                Appointment.barber_id,
+                func.count(Appointment.id).label("completed_count"),
+            )
+            .where(
+                Appointment.barber_id.in_(barber_ids),
+                Appointment.status == "completed",
+            )
+            .group_by(Appointment.barber_id)
+        )
+    ).all()
+
+    stats: dict[int, dict] = {
+        bid: {"rating_avg": 0.0, "reviews_count": 0, "completed_services_count": 0}
+        for bid in barber_ids
+    }
+    for r in review_rows:
+        stats[r.barber_id]["rating_avg"] = round(float(r.avg_rating or 0.0), 1)
+        stats[r.barber_id]["reviews_count"] = int(r.reviews_count or 0)
+    for c in completed_rows:
+        stats[c.barber_id]["completed_services_count"] = int(c.completed_count or 0)
+    return stats
+
+
+@router.get("/api/public/ranking/barbers")
+async def get_global_barber_ranking(
+    limit: int = Query(default=12, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ranking global de barberos por estrellas y numero de servicios completados."""
+    tenants_res = await db.execute(select(Tenant))
+    op_tenants = {t.id: t for t in tenants_res.scalars().all() if is_tenant_operational(t)}
+    if not op_tenants:
+        return {"barbers": [], "total_completed_services": 0, "total_reviews": 0}
+
+    barbers = (
+        await db.execute(
+            select(User).where(
+                User.tenant_id.in_(list(op_tenants.keys())),
+                User.role.in_(["owner", "barber"]),
+                User.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+
+    stats_map = await _get_barber_stats_map(db, [b.id for b in barbers])
+
+    ranked = []
+    total_completed = 0
+    total_reviews = 0
+    for b in barbers:
+        t = op_tenants.get(b.tenant_id)
+        if not t:
+            continue
+        st = stats_map.get(b.id, {"rating_avg": 0.0, "reviews_count": 0, "completed_services_count": 0})
+        total_completed += st["completed_services_count"]
+        total_reviews += st["reviews_count"]
+        ranked.append(
+            {
+                "barber_id": b.id,
+                "name": b.name,
+                "avatar_url": b.avatar_url,
+                "specialty": b.specialty,
+                "shop_slug": t.slug,
+                "shop_name": t.name,
+                "rating_avg": st["rating_avg"],
+                "reviews_count": st["reviews_count"],
+                "completed_services_count": st["completed_services_count"],
+            }
+        )
+
+    ranked.sort(
+        key=lambda item: (
+            1 if item["reviews_count"] > 0 else 0,
+            item["rating_avg"],
+            item["reviews_count"],
+            item["completed_services_count"],
+        ),
+        reverse=True,
+    )
+
+    return {
+        "barbers": ranked[:limit],
+        "total_completed_services": total_completed,
+        "total_reviews": total_reviews,
+    }
+
+
 @router.get("/api/public/{slug}")
 async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
     tenant = await _get_active_tenant_or_404(db, slug)
@@ -234,6 +350,38 @@ async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
         )
     ).scalar() or 0
 
+    barber_stats = await _get_barber_stats_map(db, [b.id for b in barbers])
+    barbers_payload = []
+    for b in barbers:
+        st = barber_stats.get(b.id, {"rating_avg": 0.0, "reviews_count": 0, "completed_services_count": 0})
+        barbers_payload.append(
+            {
+                "id": b.id,
+                "name": b.name,
+                "avatar_url": b.avatar_url,
+                "specialty": b.specialty,
+                "is_busy": b.is_busy,
+                "busy_message": b.busy_message,
+                "rating_avg": st["rating_avg"],
+                "reviews_count": st["reviews_count"],
+                "completed_services_count": st["completed_services_count"],
+            }
+        )
+
+    top_barber = None
+    if barbers_payload:
+        candidates = [b for b in barbers_payload if b["reviews_count"] > 0 or b["completed_services_count"] > 0]
+        if candidates:
+            top_barber = max(
+                candidates,
+                key=lambda item: (
+                    1 if item["reviews_count"] > 0 else 0,
+                    item["rating_avg"],
+                    item["reviews_count"],
+                    item["completed_services_count"],
+                ),
+            )
+
     return {
         "shop": {
             "slug": tenant.slug,
@@ -256,17 +404,8 @@ async def get_public_shop(slug: str, db: AsyncSession = Depends(get_db)):
             "waiting_count": int(queue_count),
             "estimated_wait_min": int(queue_count) * 20,
         },
-        "barbers": [
-            {
-                "id": b.id,
-                "name": b.name,
-                "avatar_url": b.avatar_url,
-                "specialty": b.specialty,
-                "is_busy": b.is_busy,
-                "busy_message": b.busy_message,
-            }
-            for b in barbers
-        ],
+        "top_barber": top_barber,
+        "barbers": barbers_payload,
         "services": [
             {
                 "id": s.id,
@@ -561,6 +700,41 @@ async def lookup_customer_profile(slug: str, phone: str, db: AsyncSession = Depe
         for a, b_name, s_name in appts_res.all()
     ]
 
+    # Ultimo servicio completado (ultimos 7 dias) que aun no ha sido calificado
+    recent_cutoff = datetime.now() - timedelta(days=7)
+    completed_res = await db.execute(
+        select(
+            Appointment,
+            User.name.label("barber_name"),
+            User.avatar_url.label("barber_avatar"),
+            Service.name.label("service_name"),
+            Review.id.label("review_id"),
+        )
+        .join(User, User.id == Appointment.barber_id)
+        .join(Service, Service.id == Appointment.service_id, isouter=True)
+        .join(Review, Review.appointment_id == Appointment.id, isouter=True)
+        .where(
+            Appointment.tenant_id == tenant.id,
+            Appointment.customer_id == cust.id,
+            Appointment.status == "completed",
+            Appointment.scheduled_at >= recent_cutoff,
+        )
+        .order_by(Appointment.scheduled_at.desc())
+        .limit(5)
+    )
+    pending_review = None
+    for a, b_name, b_avatar, s_name, rev_id in completed_res.all():
+        if rev_id is None:
+            pending_review = {
+                "appointment_id": a.id,
+                "barber_id": a.barber_id,
+                "barber_name": b_name,
+                "barber_avatar": b_avatar,
+                "service_name": s_name or "Servicio",
+                "scheduled_at": a.scheduled_at.isoformat(),
+            }
+            break
+
     return {
         "found": True,
         "phone": cust.phone,
@@ -569,6 +743,109 @@ async def lookup_customer_profile(slug: str, phone: str, db: AsyncSession = Depe
         "target_cuts": tenant.loyalty_target_cuts,
         "favorite_barber_id": cust.favorite_barber_id,
         "upcoming_appointments": upcoming,
+        "pending_review": pending_review,
+    }
+
+
+@router.get("/api/public/{slug}/reviews/appointment/{appointment_id}")
+async def get_review_target(
+    slug: str,
+    appointment_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Obtiene los datos de un servicio completado para abrir el modal de calificacion (?rate=id)."""
+    tenant = await _get_active_tenant_or_404(db, slug)
+    row = (
+        await db.execute(
+            select(
+                Appointment,
+                User.name.label("barber_name"),
+                User.avatar_url.label("barber_avatar"),
+                Service.name.label("service_name"),
+                Review.rating.label("existing_rating"),
+            )
+            .join(User, User.id == Appointment.barber_id)
+            .join(Service, Service.id == Appointment.service_id, isouter=True)
+            .join(Review, Review.appointment_id == Appointment.id, isouter=True)
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.tenant_id == tenant.id,
+            )
+        )
+    ).first()
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Servicio no encontrado")
+
+    appt, b_name, b_avatar, s_name, existing_rating = row
+    if appt.status != "completed":
+        raise HTTPException(status_code=400, detail="Este servicio aun no ha sido finalizado")
+
+    return {
+        "appointment_id": appt.id,
+        "barber_id": appt.barber_id,
+        "barber_name": b_name,
+        "barber_avatar": b_avatar,
+        "service_name": s_name or "Servicio",
+        "scheduled_at": appt.scheduled_at.isoformat(),
+        "already_rated": existing_rating is not None,
+        "existing_rating": existing_rating,
+    }
+
+
+@router.post("/api/public/{slug}/reviews", status_code=201)
+async def submit_public_review(
+    slug: str,
+    payload: PublicReviewCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    """Registra la calificacion (1 a 5 estrellas) de un servicio ya terminado."""
+    tenant = await _get_active_tenant_or_404(db, slug)
+    appt = (
+        await db.execute(
+            select(Appointment).where(
+                Appointment.id == payload.appointment_id,
+                Appointment.tenant_id == tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Servicio no encontrado")
+    if appt.status != "completed":
+        raise HTTPException(status_code=400, detail="Solo se pueden calificar servicios finalizados")
+
+    if payload.customer_phone:
+        cust = (await db.execute(select(Customer).where(Customer.id == appt.customer_id))).scalar_one_or_none()
+        norm = normalize_phone_co(payload.customer_phone)
+        if cust and norm and cust.phone != norm:
+            raise HTTPException(status_code=403, detail="El numero no coincide con este servicio")
+
+    existing = (
+        await db.execute(select(Review).where(Review.appointment_id == appt.id))
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=409, detail="Este servicio ya fue calificado anteriormente")
+
+    review = Review(
+        tenant_id=tenant.id,
+        appointment_id=appt.id,
+        barber_id=appt.barber_id,
+        customer_id=appt.customer_id,
+        rating=payload.rating,
+        comment=(payload.comment or "").strip() or None,
+    )
+    db.add(review)
+    await db.commit()
+
+    stats_map = await _get_barber_stats_map(db, [appt.barber_id])
+    st = stats_map.get(appt.barber_id, {"rating_avg": 0.0, "reviews_count": 0, "completed_services_count": 0})
+    return {
+        "ok": True,
+        "review_id": review.id,
+        "barber_id": appt.barber_id,
+        "rating_avg": st["rating_avg"],
+        "reviews_count": st["reviews_count"],
+        "completed_services_count": st["completed_services_count"],
     }
 
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
   Award,
@@ -15,8 +15,10 @@ import {
   MessageCircle,
   Scissors,
   Sparkles,
+  Star,
   Store,
   Trash2,
+  Trophy,
   Users,
   X,
   ZoomIn,
@@ -66,6 +68,7 @@ function saveGlobalClientProfile(name, phone) {
 export default function PublicShop() {
   const { slug } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -109,6 +112,14 @@ export default function PublicShop() {
   const [loyaltyPhone, setLoyaltyPhone] = useState(initialProfile.phone);
   const [loyaltyData, setLoyaltyData] = useState(null);
   const [loyaltyLoading, setLoyaltyLoading] = useState(false);
+
+  // Modal calificacion de servicio finalizado (1 a 5 estrellas)
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewDone, setReviewDone] = useState(false);
+  const [reviewError, setReviewError] = useState("");
 
   // Guardar esta barberia como inicio de la PWA del cliente
   useEffect(() => {
@@ -378,7 +389,64 @@ export default function PublicShop() {
     }
   }
 
+  // Abrir modal de calificacion si viene ?rate=<appointment_id> desde WhatsApp
+  useEffect(() => {
+    const rateId = searchParams.get("rate");
+    if (!rateId || !slug) return;
+    apiRequest(`/api/public/${slug}/reviews/appointment/${encodeURIComponent(rateId)}`, {
+      auth: false,
+    })
+      .then((res) => {
+        if (!res.already_rated) {
+          setReviewTarget(res);
+          setReviewRating(5);
+          setReviewComment("");
+          setReviewDone(false);
+          setReviewError("");
+        }
+      })
+      .catch(() => {
+        // Si ya no existe o no esta completado, ignorar silenciosamente
+      });
+  }, [slug, searchParams]);
+
+  async function handleSubmitReview(e) {
+    e.preventDefault();
+    if (!reviewTarget) return;
+    setReviewBusy(true);
+    setReviewError("");
+    try {
+      await apiRequest(`/api/public/${slug}/reviews`, {
+        method: "POST",
+        auth: false,
+        body: {
+          appointment_id: reviewTarget.appointment_id,
+          rating: reviewRating,
+          comment: reviewComment.trim() || null,
+          customer_phone: customerPhone || null,
+        },
+      });
+      setReviewDone(true);
+      if (searchParams.get("rate")) {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete("rate");
+        setSearchParams(nextParams, { replace: true });
+      }
+      // Recargar datos de la barberia para actualizar estrellas y mejor barbero
+      const updated = await apiRequest(`/api/public/${slug}`, { auth: false });
+      setData(updated);
+      if (customerPhone) {
+        lookupCustomer(customerPhone, updated.barbers);
+      }
+    } catch (err) {
+      setReviewError(err.message || "No se pudo guardar tu calificación");
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
   const shop = data?.shop;
+  const topBarber = data?.top_barber;
   const barbers = data?.barbers || [];
   const services = data?.services || [];
   const styles = data?.styles || [];
@@ -579,6 +647,87 @@ export default function PublicShop() {
                   </button>
                 </div>
               ))}
+            </div>
+          </section>
+        )}
+
+        {/* Aviso si el cliente tiene un servicio recien terminado sin calificar */}
+        {customerProfile?.pending_review && !reviewTarget && (
+          <section className="card p-3.5 border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-zinc-900/90 to-zinc-900/90 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400 shrink-0" />
+                ¿Cómo te fue con {customerProfile.pending_review.barber_name}?
+              </p>
+              <p className="text-[11px] text-zinc-300 truncate mt-0.5">
+                Califica tu {customerProfile.pending_review.service_name} con estrellas.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setReviewTarget(customerProfile.pending_review);
+                setReviewRating(5);
+                setReviewComment("");
+                setReviewDone(false);
+                setReviewError("");
+              }}
+              className="btn-primary py-2 px-3 text-xs shrink-0"
+              style={{ background: accent, color: "#09090b" }}
+            >
+              Calificar
+            </button>
+          </section>
+        )}
+
+        {/* Barbero mejor calificado de esta barberia */}
+        {topBarber && (
+          <section className="card p-4 border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-zinc-900/80 to-zinc-900/80">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative shrink-0">
+                  <img
+                    src={getBarberAvatar(topBarber, 0)}
+                    alt={topBarber.name}
+                    className="h-12 w-12 rounded-full object-cover border-2 border-amber-400/60"
+                  />
+                  <span className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-zinc-950 shadow">
+                    <Trophy className="h-3 w-3" />
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-amber-400">
+                    Mejor calificado en {shop.name}
+                  </p>
+                  <p className="text-sm sm:text-base font-bold text-white truncate">
+                    {topBarber.name}
+                  </p>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 font-bold text-amber-300">
+                      <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                      {topBarber.reviews_count > 0
+                        ? `${topBarber.rating_avg.toFixed(1)} (${topBarber.reviews_count})`
+                        : "Sin reseñas"}
+                    </span>
+                    <span className="text-zinc-500">•</span>
+                    <span className="text-zinc-300 font-medium">
+                      {topBarber.completed_services_count}{" "}
+                      {topBarber.completed_services_count === 1 ? "servicio" : "servicios"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const found = barbers.find((b) => b.id === topBarber.id);
+                  if (found) setSelectedBarber(found);
+                  setTab("book");
+                }}
+                className="btn-secondary py-2 px-3 text-xs shrink-0 hidden sm:inline-flex"
+              >
+                Elegir barbero
+              </button>
             </div>
           </section>
         )}
@@ -873,9 +1022,16 @@ export default function PublicShop() {
                               >
                                 {b.is_busy ? "En silla" : "Disponible"}
                               </p>
-                              {b.specialty && (
-                                <p className="text-[10px] text-zinc-500 truncate">{b.specialty}</p>
-                              )}
+                              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-400">
+                                <span className="inline-flex items-center gap-0.5 font-bold text-amber-300">
+                                  <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+                                  {b.reviews_count > 0 ? b.rating_avg.toFixed(1) : "Nuevo"}
+                                </span>
+                                <span>•</span>
+                                <span className="truncate">
+                                  {b.completed_services_count || 0} serv.
+                                </span>
+                              </div>
                             </div>
                           </button>
                         );
@@ -1308,6 +1464,119 @@ export default function PublicShop() {
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Calificacion de Servicio (1 a 5 estrellas) */}
+      {reviewTarget && (
+        <div
+          onClick={() => setReviewTarget(null)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-card w-full max-w-sm p-6 space-y-4 animate-fade-up"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-xl font-bold uppercase text-white">
+                  Califica tu Servicio
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {reviewTarget.service_name} con{" "}
+                  <strong className="text-zinc-200">{reviewTarget.barber_name}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewTarget(null)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {reviewDone ? (
+              <div className="text-center py-3 space-y-3">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 border border-emerald-500/30">
+                  <CheckCircle2 className="h-8 w-8 text-emerald-400" />
+                </div>
+                <p className="text-sm font-bold text-white">¡Gracias por tu calificación!</p>
+                <p className="text-xs text-zinc-400">
+                  Tu puntuación de {reviewRating} estrella(s) ya suma al ranking de{" "}
+                  {reviewTarget.barber_name}.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReviewTarget(null)}
+                  className="btn-primary w-full py-2.5 text-xs"
+                  style={{ background: accent, color: "#09090b" }}
+                >
+                  Listo
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitReview} className="space-y-4">
+                <div className="flex items-center justify-center gap-2 py-2">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = star <= reviewRating;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setReviewRating(star)}
+                        className="p-1 transition-transform hover:scale-110 active:scale-95"
+                        aria-label={`${star} estrellas`}
+                      >
+                        <Star
+                          className={`h-9 w-9 transition ${
+                            active
+                              ? "fill-amber-400 text-amber-400 drop-shadow"
+                              : "text-zinc-700 hover:text-zinc-500"
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-center text-xs font-bold text-amber-300">
+                  {reviewRating === 5
+                    ? "Excelente 🔥"
+                    : reviewRating === 4
+                    ? "Muy bueno 👍"
+                    : reviewRating === 3
+                    ? "Bueno"
+                    : reviewRating === 2
+                    ? "Regular"
+                    : "Por mejorar"}
+                </p>
+
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Comentario opcional sobre tu corte..."
+                  className="input-field text-xs"
+                />
+
+                {reviewError && <p className="text-xs text-red-400">{reviewError}</p>}
+
+                <button
+                  type="submit"
+                  disabled={reviewBusy}
+                  className="btn-primary w-full py-3"
+                  style={{ background: accent, color: "#09090b" }}
+                >
+                  {reviewBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <>Enviar {reviewRating} estrella(s)</>
+                  )}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}

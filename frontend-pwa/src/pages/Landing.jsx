@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   CalendarCheck,
@@ -6,14 +6,19 @@ import {
   Scissors,
   ShieldCheck,
   Sparkles,
+  Star,
+  Trophy,
   Users,
 } from "lucide-react";
 import CinematicBackdrop from "../components/CinematicBackdrop";
-import { CINEMATIC_FRAMES, SERVICE_IMAGES } from "../lib/media";
+import { apiRequest } from "../lib/api";
+import { CINEMATIC_FRAMES, SERVICE_IMAGES, getBarberAvatar } from "../lib/media";
 
 export default function Landing() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [ranking, setRanking] = useState([]);
+  const [totalServices, setTotalServices] = useState(0);
 
   // Si el cliente ya abrio o instalo la app desde el link de una barberia, ir directo a su barberia
   useEffect(() => {
@@ -23,6 +28,18 @@ export default function Landing() {
       navigate(`/b/${savedSlug}`, { replace: true });
     }
   }, [navigate, searchParams]);
+
+  // Cargar ranking global de barberos por estrellas y servicios realizados
+  useEffect(() => {
+    apiRequest("/api/public/ranking/barbers?limit=12", { auth: false })
+      .then((res) => {
+        setRanking(res.barbers || []);
+        setTotalServices(res.total_completed_services || 0);
+      })
+      .catch(() => {
+        setRanking([]);
+      });
+  }, []);
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -85,6 +102,90 @@ export default function Landing() {
           </p>
         </div>
       </section>
+
+      {/* RANKING GLOBAL DE BARBEROS POR ESTRELLAS */}
+      {ranking.length > 0 && (
+        <section className="mx-auto max-w-6xl px-4 pt-16 space-y-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-400 flex items-center gap-1.5">
+                <Trophy className="h-4 w-4" /> Ranking en Vivo
+              </p>
+              <h2 className="mt-1.5 font-display text-3xl font-bold uppercase sm:text-4xl">
+                Top Barberos Mejor Calificados
+              </h2>
+            </div>
+            {totalServices > 0 && (
+              <span className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs font-bold text-amber-300 w-fit">
+                <Scissors className="h-3.5 w-3.5" />
+                {totalServices} servicios completados en la red
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {ranking.map((b, idx) => {
+              const medalColor =
+                idx === 0
+                  ? "bg-amber-400 text-zinc-950"
+                  : idx === 1
+                  ? "bg-zinc-300 text-zinc-950"
+                  : idx === 2
+                  ? "bg-amber-700 text-white"
+                  : "bg-zinc-800 text-zinc-300";
+
+              return (
+                <div
+                  key={b.barber_id}
+                  className={`rounded-2xl border p-4 transition flex items-center gap-3.5 ${
+                    idx === 0
+                      ? "border-amber-400/50 bg-gradient-to-br from-amber-500/15 via-zinc-900/90 to-zinc-900/90 shadow-lg shadow-amber-500/10"
+                      : "border-zinc-800/90 bg-zinc-900/60 hover:border-zinc-700"
+                  }`}
+                >
+                  <div className="relative shrink-0">
+                    <img
+                      src={getBarberAvatar(b, idx)}
+                      alt={b.name}
+                      loading="lazy"
+                      className="h-14 w-14 rounded-full object-cover border-2 border-white/15"
+                    />
+                    <span
+                      className={`absolute -top-1.5 -left-1.5 flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-extrabold shadow ${medalColor}`}
+                    >
+                      #{idx + 1}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-sm text-white truncate">{b.name}</p>
+                    <p className="text-xs text-zinc-400 truncate">
+                      {b.shop_name}
+                      {b.specialty ? ` • ${b.specialty}` : ""}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-0.5 font-bold text-amber-300">
+                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                        {b.reviews_count > 0 ? b.rating_avg.toFixed(1) : "Nuevo"}
+                        {b.reviews_count > 0 && (
+                          <span className="text-[10px] font-medium text-amber-200/80">
+                            ({b.reviews_count})
+                          </span>
+                        )}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-800/90 px-2 py-0.5 text-[11px] font-semibold text-zinc-300">
+                        <Scissors className="h-3 w-3 text-zinc-400" />
+                        {b.completed_services_count}{" "}
+                        {b.completed_services_count === 1 ? "servicio" : "servicios"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* SHOWCASE VISUAL CON IMAGENES REALES */}
       <section className="mx-auto max-w-6xl px-4 py-16 space-y-10">

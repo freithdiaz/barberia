@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
+from app.config import settings
 from app.db import AsyncSessionLocal
 from app.wa_client import wa_client
 
@@ -29,8 +30,10 @@ async def run_surveys_once() -> int:
                     t.loyalty_target_cuts,
                     c.name AS customer_name,
                     c.phone AS customer_phone,
+                    c.wa_lid AS customer_wa_lid,
                     c.loyalty_stamps,
-                    u.name AS barber_name
+                    u.name AS barber_name,
+                    (SELECT COUNT(1) FROM reviews rv WHERE rv.appointment_id = a.id) AS already_rated
                 FROM appointments a
                 JOIN transactions tx ON tx.appointment_id = a.id
                 JOIN tenants t ON t.id = a.tenant_id
@@ -62,22 +65,30 @@ async def run_surveys_once() -> int:
                 )
             )
 
+            rate_block = ""
+            if not r["already_rated"]:
+                rate_url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/b/{r['tenant_slug']}?rate={r['appointment_id']}"
+                rate_block = (
+                    f"\n\n⭐ Si aún no has calificado a *{r['barber_name']}*, dale sus estrellas aquí:\n"
+                    f"👉 {rate_url}"
+                )
+
             maps_block = ""
             if r["google_maps_url"]:
                 maps_block = (
-                    "\n\nSi te gustó cómo quedaste con "
-                    f"*{r['barber_name']}*, nos ayudas muchísimo dejándonos 5 estrellas aquí:\n"
+                    "\n\nTambién puedes dejarnos 5 estrellas en Google Maps:\n"
                     f"👉 {r['google_maps_url']}"
                 )
 
             msg = (
                 f"{{Hola|Qué más}} *{r['customer_name']}*! Gracias por visitarnos en *{r['tenant_name']}* 💈\n"
-                f"{loyalty_line}{maps_block}\n\n"
+                f"{loyalty_line}{rate_block}{maps_block}\n\n"
                 "Si algo se puede mejorar, respóndenos por este mismo chat. ¡Nos vemos en el próximo retoque!"
             )
 
             try:
-                await wa_client.send_message(r["tenant_slug"], r["customer_phone"], msg)
+                target_wa = r["customer_wa_lid"] or r["customer_phone"]
+                await wa_client.send_message(r["tenant_slug"], target_wa, msg)
                 await db.execute(
                     text("UPDATE appointments SET survey_sent = 1 WHERE id = :id"),
                     {"id": r["appointment_id"]},

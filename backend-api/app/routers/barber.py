@@ -1,9 +1,10 @@
 from datetime import date, datetime
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user, get_user_tenant, require_roles
 from app.models.models import Appointment, Customer, ScheduleBlock, Service, Tenant, User
@@ -15,7 +16,15 @@ from app.schemas.schemas import (
 )
 from app.services.booking_service import complete_appointment_with_pos
 from app.services.upload_service import save_image_as_webp
+from app.services.whatsapp_adapter import wa_provider
 from app.services.ws_manager import ws_manager
+
+
+async def _send_wa_safe(tenant_slug: str, target: str, text: str) -> None:
+    try:
+        await wa_provider.send_message(tenant_slug, target, text)
+    except Exception:
+        pass
 
 router = APIRouter(
     prefix="/api/barber",
@@ -141,6 +150,7 @@ async def create_quick_block(
 async def complete_appointment(
     appointment_id: int,
     payload: CompleteAppointmentRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     tenant: Tenant = Depends(get_user_tenant),
     db: AsyncSession = Depends(get_db),
@@ -167,6 +177,20 @@ async def complete_appointment(
         "appointment.completed",
         {"appointment_id": appt.id, "barber_id": barber.id, "total_cop": tx.total_cop},
     )
+
+    # Enviar enlace inmediato por WhatsApp para que el cliente califique el servicio (1 a 5 estrellas)
+    if tenant.wa_status == "open":
+        cust = (await db.execute(select(Customer).where(Customer.id == appt.customer_id))).scalar_one_or_none()
+        if cust:
+            rate_url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/b/{tenant.slug}?rate={appt.id}"
+            wa_target = cust.wa_lid or cust.phone
+            msg = (
+                f"💈 *¡Gracias por visitarnos en {tenant.name}, {cust.name}!*\n\n"
+                f"Tu servicio con *{barber.name}* ha finalizado. "
+                f"⭐ ¿Cómo nos fue? Califícanos con estrellas en 5 segundos aquí:\n{rate_url}"
+            )
+            background_tasks.add_task(_send_wa_safe, tenant.slug, wa_target, msg)
+
     return {
         "ok": True,
         "transaction_id": tx.id,
